@@ -306,7 +306,7 @@ function splitSizes(n, dn = n){ if (n === 2) return dn === 2 ? [2] : null;   // 
 function shuffle(a){ a = [...a]; for (let i = a.length-1; i > 0; i--){ const j = Math.floor(Math.random()*(i+1)); [a[i],a[j]] = [a[j],a[i]]; } return a; }
 
 // ================= Estado =================
-const S = {players:{}, courses:{}, games:{}, signups:{}, links:{}, seasons:{}, days:{}, admins:{}, guests:{}, notes:{}, xrounds:{}, pools:{}, sidebets:{}, config:null};
+const S = {players:{}, courses:{}, games:{}, signups:{}, links:{}, seasons:{}, days:{}, admins:{}, guests:{}, notes:{}, xrounds:{}, pools:{}, sidebets:{}, config:null, aviso:null};
 const MAX_ADMINS = 8;
 const loaded = new Set(); const NEED = ["players","courses","games","signups","links","seasons","config"];
 let authMode = null, authEmail = "", authMsg = "", booted = false;
@@ -600,6 +600,7 @@ function viewDias(dv){
       const pts = n => n + (n === 1 ? " punto" : " puntos");
       out.push(h("div",{class:"warn-box hchg"}, h("b",{}, "Pool del " + fmtDay(L) + ": "), ch.length ? h("ul",{style:"margin:6px 0 0;padding-left:20px"}, ch.map(([id,[a,b]])=>h("li",{},
           h("b",{}, pname(id)), (b < a ? " baja " : " sube ") + pts(Math.abs(b - a)) + " (" + fmtH(a) + " → " + fmtH(b) + ")"))) : "no hay cambios de handicap.")); } }
+  { const a = avisoCard(); if (a) out.unshift(a); }
   if (!me && !isAdmin()) out.push(card("¿Quién eres?", "Para apuntarte y meter resultados, elige antes tu nombre en la pestaña Perfil."));
   if ((me || isAdmin()) && canWrite) out.push(h("button",{class:"btn big-cta", type:"button", onclick:()=>openSignupWizard()}, "Apuntarme"));
   const list = h("div",{class:"stack"});
@@ -2791,6 +2792,46 @@ function pushCard(){
   return card("Avisos en el móvil", pushState.on ? "Tienes los avisos activados: te llegarán aunque no tengas la app abierta." : "Actívalos para recibir los avisos del administrador aunque no tengas la app abierta.",
     h("button",{class:"btn" + (pushState.on ? " ghost" : ""), type:"button", disabled: pushState.busy, onclick:()=> pushState.on ? pushDisable() : pushEnable()}, pushState.busy ? "Un momento…" : pushState.on ? "Desactivar avisos" : "Activar avisos"));
 }
+// ---------- Aviso escrito por el administrador: sale en Apuntarse y llega a los móviles con avisos ----------
+const AVISO_DIAS = 7;                                                               // días que se queda en la app si nadie lo quita
+let avisoDraft = {title:"", text:""}, avisoSending = false;
+const avisoLive = () => { const a = S.aviso; return a?.text && Date.now() - (a.at || 0) < AVISO_DIAS * 86400000 ? a : null; };
+const avisoSeen = a => { try { return localStorage.getItem("lph-aviso-visto") === String(a.at); } catch { return false; } };
+const avisoRemove = () => write(()=>db.doc("config/aviso").delete(), "Aviso quitado de la app");
+const avisoBody = a => [h("h3",{style:"margin:0 0 6px;overflow-wrap:anywhere"}, a.title), h("p",{style:"white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10px"}, a.text)];
+function avisoCard(){
+  const a = avisoLive(); if (!a || avisoSeen(a)) return null;
+  return h("div",{class:"warn-box", id:"aviso"}, avisoBody(a),
+    h("div",{class:"spread"}, h("span",{class:"note"}, new Date(a.at).toLocaleString("es-ES",{weekday:"long", day:"numeric", month:"long", hour:"2-digit", minute:"2-digit"})),
+      h("button",{class:"btn small", type:"button", onclick:()=>{ try { localStorage.setItem("lph-aviso-visto", String(a.at)); } catch {} render(); }}, "Entendido")));
+}
+function openAviso(sendPush){                                                        // 1) escribir  2) ver cómo queda y enviar
+  const {close, show} = modal("avbox"), on = !!S.config?.pushOn;
+  const edit = () => {
+    const ti = h("input",{id:"av-title", maxlength:"60", placeholder:"Aviso de LPH Golf", value:avisoDraft.title}), ta = h("textarea",{id:"av-text", rows:"6", maxlength:"500", placeholder:"Escribe aquí el aviso…"});
+    ta.value = avisoDraft.text;
+    ti.addEventListener("input", ()=>avisoDraft.title = ti.value); ta.addEventListener("input", ()=>avisoDraft.text = ta.value);   // si se cierra sin querer, el texto no se pierde
+    show(h("h3",{style:"margin:0 0 10px"}, "Escribir aviso"),
+      h("div",{class:"stack"}, h("label",{for:"av-title"}, "Título (opcional)", ti), h("label",{for:"av-text"}, "Texto (máximo 500 letras)", ta),
+        h("div",{class:"row"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:close}, "Cancelar"),
+          h("button",{class:"btn", type:"button", style:"flex:1", onclick:()=>{ if (!avisoDraft.text.trim()) return toast("Escribe el texto del aviso"); review(); }}, "Revisar"))));
+  };
+  const review = () => {
+    const a = {title: avisoDraft.title.trim() || "Aviso de LPH Golf", text: avisoDraft.text.trim()};
+    const go = h("button",{class:"btn", type:"button", style:"flex:1", onclick: async ()=>{
+      if (avisoSending) return; avisoSending = true; go.disabled = true; go.textContent = "Enviando…";
+      try {
+        if (!await write(()=>db.doc("config/aviso").set({...a, by: myPid() || "admin", at: Date.now()}))) return;   // sin guardar no se envía nada; se puede reintentar
+        avisoDraft = {title:"", text:""}; close();
+        if (on) await sendPush(a.title, a.text, "El aviso está en la app, pero no se pudo enviar a los móviles"); else toast("Aviso puesto en la app");
+      } finally { avisoSending = false; go.disabled = false; go.textContent = "Enviar"; }
+    }}, "Enviar");
+    show(h("h3",{style:"margin:0 0 10px"}, "¿Enviar este aviso?"), h("div",{class:"warn-box", style:"max-height:45vh;overflow:auto"}, avisoBody(a)),
+      h("p",{class:"note", style:"margin:10px 0"}, (on ? "Llegará ahora a los móviles con avisos activados y todos" : "Todos") + " lo verán al abrir Apuntarse durante " + AVISO_DIAS + " días." + (avisoLive() ? " Sustituye al aviso anterior." : "")),
+      h("div",{class:"row"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:edit}, "Corregir"), go));
+  };
+  edit();
+}
 let pushAdm = {loading:false, rows:null, at:0};
 function next7Text(){
   const today = todayStr(), L = [];
@@ -2806,15 +2847,17 @@ function pushAdminCard(){
   if (on && !pushAdm.loading && (!pushAdm.rows || Date.now() - pushAdm.at > 60000)){ pushAdm.loading = true;
     sb.rpc("admin_push_count").then(({data})=>{ pushAdm = {loading:false, rows: data || [], at:Date.now()}; render(); }); }
   const who = (pushAdm.rows || []).filter(r=>r.pid && S.players[r.pid]).map(r=>short(r.pid));
-  const send = async (title, body) => {
+  const send = async (title, body, failMsg) => {
     const {data, error} = await sb.functions.invoke("send-push", {body:{title, body, url:"/#dias"}});
-    if (error) return toast("No se pudo enviar el aviso");
+    if (error) return toast(failMsg || "No se pudo enviar el aviso");
     toast("Aviso enviado a " + data.sent + (data.sent === 1 ? " móvil" : " móviles") + (data.failed ? " (" + data.failed + " fallaron)" : ""));
   };
   return card("Avisos en el móvil", on ? "Los jugadores pueden activarlos en su Perfil." : "Actívalo para que cada jugador pueda activar los avisos en su Perfil.",
     h("div",{class:"stack"},
       h("button",{class:"btn" + (on ? " ghost" : ""), type:"button", onclick:()=>write(()=>db.doc("config/app").set({...(S.config||{}), pushOn: !on}), on ? "Avisos deshabilitados" : "Avisos habilitados")}, on ? "Deshabilitar avisos" : "Habilitar avisos para los jugadores"),
       on ? h("p",{class:"note", style:"margin:0"}, who.length ? "Con avisos activados (" + who.length + "): " + who.join(", ") : "Todavía nadie ha activado los avisos.") : null,
+      h("button",{class:"btn", type:"button", onclick:()=>openAviso(send)}, "Escribir un aviso"),
+      avisoLive() ? h("div",{class:"day"}, h("p",{class:"note", style:"margin:0 0 6px"}, "Aviso puesto ahora en la app:"), avisoBody(avisoLive()), confirmBtn("Quitar de la app", "ghost small", avisoRemove)) : null,
       on ? h("button",{class:"btn", type:"button", onclick:()=>{ const t = next7Text();
         if (!t) return toast("No hay nadie apuntado en los próximos 7 días");
         const {close, show} = modal("pushprev");
@@ -2909,12 +2952,12 @@ async function start(session){
   sub("admins", s=>S.admins = toMap(s));
   sub("guests", s=>S.guests = toMap(s));
   sub("allowed", s=>S.allowed = toMap(s));
-  sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; });
+  sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; });
   render();
 }
-const APP_VER = "v20261222184000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261222190000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
-  if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz")) location.reload(); } catch {} }
+  if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox")) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
 setInterval(checkVersion, 10*60000);
 let seenAt = 0, seenOn = false;                                                                     // último uso de la app (lo ve el administrador)
