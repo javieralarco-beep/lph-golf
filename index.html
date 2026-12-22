@@ -215,6 +215,11 @@ function matchStrokes(game){                                                    
 }
 const startOf = g => { const v = Number(g?.startHole); return Number.isInteger(v) && v >= 1 && v <= 18 ? v : 1; };   // hoyo de salida
 const holeOrder = g => { const s0 = startOf(g) - 1; return [...Array(18).keys()].map(k=>(s0 + k) % 18); };   // índices de hoyo en el orden en que se juegan
+const retOf = (g, p) => g?.retired?.[p] || null;                                   // retirado a mitad: {from: primer hoyo que ya no juega, solo: su compañero sigue solo en el dobles}
+const retAt = (g, p, i) => { const r = retOf(g, p); if (!r) return false; const o = holeOrder(g); return o.indexOf(i) >= o.indexOf(r.from - 1); };
+const needHole = (g, p, i) => stbFin(g, p) == null && g.scores?.[p]?.[i+1] == null && !retAt(g, p, i);   // le falta meter ese hoyo
+const hasScores = (g, p) => stbFin(g, p) != null || Object.values(g.scores?.[p] || {}).some(v=>v != null);
+const retTxt = (g, p) => retOf(g, p) ? "retirado en el hoyo " + retOf(g, p).from : "";
 function runMatch(results, np, tstop, maxP){                                       // maxP: máximo de presses (null = ilimitado)                                             // tstop: {1|-1: hoyo} el equipo deja de presear (dobles por jugador)                                                    // +1 gana A, -1 gana B, 0 empate, null sin jugar
   // np = "no presear más": {h: último hoyo con presses, side: 1 si lo dijo A, -1 si lo dijo B}. Solo deja de presear quien lo dijo;
   // si luego el otro se pone 2 abajo, su press sigue saliendo solo. Un número suelto (partidas antiguas) para a los dos.
@@ -279,7 +284,7 @@ function gameCalc(game, course){
   }
   let doubles = null; const T = teamsOf(game);
   if (ok && T){
-    const best = (tm,i) => { const v = tm.map(p=>gimNet(game,course,ms,p,i,"dobles")).filter(v=>v!=null); return v.length === tm.length ? Math.min(...v) : null; };
+    const best = (tm,i) => { const on = tm.filter(p=>!(retAt(game, p, i) && retOf(game, p).solo)), v = on.map(p=>gimNet(game,course,ms,p,i,"dobles")).filter(v=>v!=null); return v.length && v.length === on.length ? Math.min(...v) : null; };
     const res = []; for (let i = 0; i < 18; i++) res.push(game.halved?.dobles?.[i+1] ? 0 : cmp(best(T[0],i), best(T[1],i)));
     const tstop = {}, wt = {};                                                      // no presea más por jugador: si el compañero asume, se queda con el importe del otro
     [[T[0],1],[T[1],-1]].forEach(([tm,sd])=>{ const st = tm.filter(p=>game.dblStop?.[p] != null).sort((a,b)=>game.dblStop[a]-game.dblStop[b]);
@@ -448,6 +453,7 @@ function derive(){
     if (g.date !== curD){ closeDay(); curD = g.date; before = {}; for (const id of Object.keys(st)) before[id] = Dnow(id); }
     const counts = S.courses[g.courseId]?.ranking && hcpDay(g.date);
     for (const p of g.players){ const s = st[p]; if (!s) continue;
+      if (retOf(g, p)){ if (hasScores(g, p)) s.played++; continue; }                  // se retiró: la vuelta no cuenta para handicap ni nivel
       s.played++; s.last = calc[g.id].stb[p].pts;
       if (stbFin(g, p) != null || Object.keys(g.scores?.[p]||{}).length >= 14) s.lvl.push({d:g.date, v:36 - calc[g.id].stb[p].pts + g.hcp[p]});   // nivel jugado ese día
       const seedAt = S.players[p]?.seedAt || 0, when = g.validatedAt || Date.parse(g.date + "T23:59:59");
@@ -468,7 +474,7 @@ const stbBest = () => { const n = Number(S.config?.stbBest); return Number.isInt
 function stbAvgRank(dv, season){                                                    // media Stableford de las N mejores vueltas de la temporada
   const N = stbBest(), rounds = {};
   for (const g of dv.val) if (g.seasonId === season && S.courses[g.courseId]?.ranking)
-    for (const p of g.players) if (S.players[p]) (rounds[p] ||= []).push(dv.calc[g.id].stb[p].pts);
+    for (const p of g.players) if (S.players[p] && !retOf(g, p)) (rounds[p] ||= []).push(dv.calc[g.id].stb[p].pts);
   const all = Object.entries(rounds).map(([p,v])=>{ const best = [...v].sort((a,b)=>b-a).slice(0,N); return {p, n:v.length, used:best.length, avg: best.reduce((a,b)=>a+b,0)/best.length}; });
   const strict = all.filter(r=>r.n >= 10).length >= 10, full = strict ? all.filter(r=>r.n >= 5) : all;   // cuando 10 jugadores llegan a 10 vueltas, salen los que no tienen 5
   const rows = full.sort((a,b)=> b.avg - a.avg || b.n - a.n || (rnd(a.p) - rnd(b.p)));
@@ -480,7 +486,7 @@ function seasonRank(dv, season){
   const byDay = {}; for (const g of games) (byDay[g.date] ||= []).push(g);
   const stb = {}; const add = (p,k,v)=>{ (stb[p] ||= {pts:0, days:0, wins:0, sum:0})[k] += v; };
   for (const gs of Object.values(byDay)){
-    const res = gs.flatMap(g => g.players.filter(p=>S.players[p]).map(p => [p, dv.calc[g.id].stb[p].pts]));   // los invitados no entran
+    const res = gs.flatMap(g => g.players.filter(p=>S.players[p] && !retOf(g, p)).map(p => [p, dv.calc[g.id].stb[p].pts]));   // los invitados no entran
     if (gs.reduce((n,g)=>n + g.players.length, 0) < 6 || !res.length) continue;     // solo días con al menos 6 jugadores (los invitados cuentan)
     const max = Math.max(...res.map(r=>r[1])), W = res.filter(r=>r[1]===max).length, N = res.length;
     for (const [p,v] of res){ add(p,"days",1); add(p,"sum",v); if (v===max){ add(p,"wins",1); add(p,"pts",(N-W)/W); } }
@@ -501,8 +507,8 @@ function seasonRank(dv, season){
 function bookingRank(dv){                                                          // ranking de vagos: no se reinicia
   const today = todayStr(), book = {}, played = {};                               // solo cuentan los campos de ranking (Puerta de Hierro)
   const rk = g => !!S.courses[g.courseId]?.ranking;
-  const offDay = d => { if (S.days[d]?.noBooking) return true; const gs = Object.values(S.games).filter(g=>g.date===d); return !gs.some(g=>rk(g) && g.players.some(p=>(g.scores?.[p] && Object.keys(g.scores[p]).length) || stbFin(g, p) != null)); };   // solo cuenta si ese día se jugó (algún partido de ranking con resultados)
-  for (const g of dv.val) if (rk(g)) for (const p of g.players) if ((g.scores?.[p] && Object.keys(g.scores[p]).length) || stbFin(g, p) != null) (played[p] ||= new Set()).add(g.date);   // sin resultados no cuenta como jugado
+  const offDay = d => { if (S.days[d]?.noBooking) return true; const gs = Object.values(S.games).filter(g=>g.date===d); return !gs.some(g=>rk(g) && g.players.some(p=>hasScores(g, p))); };   // solo cuenta si ese día se jugó (algún partido de ranking con resultados)
+  for (const g of dv.val) if (rk(g)) for (const p of g.players) if (hasScores(g, p)) (played[p] ||= new Set()).add(g.date);   // sin resultados no cuenta como jugado
   for (const s of Object.values(S.signups)) if (s.booking && s.date <= today && !offDay(s.date)) book[s.pid] = (book[s.pid]||0) + 1;
   const out = {};
   for (const p of Object.keys(S.players)){ const adj = S.players[p].bookAdj || {}, b = (book[p] || 0) + (Number(adj.book) || 0), d = (played[p]?.size || 0) + (Number(adj.days) || 0); if (!b && !d) continue;   // bookAdj: ajuste a mano (días que cogió hora / jugados sin registrar)
@@ -686,13 +692,15 @@ const isPH = cid => /^ph-/.test(cid || "");                                     
 function dayCourses(d, extra){ return [...new Set([...Object.values(S.signups).filter(s=>s.date===d).map(s=>s.courseId), extra].filter(c=>c && S.courses[c]))]; }
 const bookDay = (d, cid) => !S.days[d]?.noBooking && (!cid || !S.courses[cid] || isPH(cid));   // sin campo aún: puede ser Puerta de Hierro
 function signupMenu(s){                                                             // tocar un nombre del listado: baja / coger hora
-  const {close, show} = modal("smenu"), id = "signups/"+s.date+"_"+s.pid, g = !!S.guests[s.pid];
+  const {close, show} = modal("smenu"), id = "signups/"+s.date+"_"+s.pid, g = !!S.guests[s.pid], pg = gameOfDay(s.date, s.pid);   // pg: ya está en un partido generado
   show(h("h3",{style:"margin:0 0 4px"}, pname(s.pid)), h("p",{class:"note", style:"margin:0 0 12px"}, fmtDay(s.date)),
     h("div",{class:"stack"},
       !bookDay(s.date, s.courseId) ? null : h("button",{class:"btn ghost", type:"button", onclick:()=>{ close(); write(()=>db.doc(id).update({booking:!s.booking}), s.booking ? "Ya no coge hora" : "Coge hora"); }}, s.booking ? "Ya no cojo hora" : "Voy a coger hora"),
       h("div",{class:"row", style:"gap:6px;flex-wrap:wrap"}, h("span",{class:"note", style:"font-weight:700;align-self:center"}, "Turno:"),   // cambiar mañana / tarde
         [["m","Mañana"],["t","Tarde"],[null,"Sin decidir"]].map(([v,l])=>h("button",{class:"btn small" + ((s.shift || null) === v ? "" : " ghost"), type:"button", onclick:()=>{ close(); write(()=>db.doc(id).update({shift:v}), v ? "Turno: " + SHIFTS[v] : "Turno sin decidir"); }}, l))),
-      h("button",{class:"btn ghost", type:"button", style:"color:var(--bad)", onclick:()=>{ close(); write(async ()=>{ await db.doc(id).delete(); if (g) await db.doc("guests/"+s.pid).delete(); }, g ? "Invitado quitado" : "Baja hecha"); }}, g ? "Quitar invitado" : "Dar de baja"),
+      pg ? (!canEditGame(pg) ? h("p",{class:"note", style:"margin:0"}, "Ya está en un partido generado. Puede darle de baja un jugador de ese partido o el administrador.")
+          : h("button",{class:"btn ghost", type:"button", style:"color:var(--bad)", onclick:()=>{ close(); started(pg) ? openRetire(pg, s.pid) : openDrop(pg, s.pid); }}, started(pg) ? "Se retira del partido" : "Dar de baja o sustituir"))
+      : h("button",{class:"btn ghost", type:"button", style:"color:var(--bad)", onclick:()=>{ close(); write(async ()=>{ await db.doc(id).delete(); if (g) await db.doc("guests/"+s.pid).delete(); }, g ? "Invitado quitado" : "Baja hecha"); }}, g ? "Quitar invitado" : "Dar de baja"),
       h("button",{class:"btn", type:"button", onclick:close}, "Cerrar")));
 }
 const SHIFTS = {m:"mañana", t:"tarde"};                                            // turno del apuntado: m, t o sin decidir
@@ -999,7 +1007,7 @@ function openGameCard(g, calc, who, noMoney){                                   
     };
     body.push(half(0,"Ida"), half(9,"Vta"),
       h("table",{class:"stbh"}, h("tbody",{}, ps.map(p=>h("tr",{}, h("td",{}, pname(p) + (g.hcp?.[p] != null ? " (hcp " + g.hcp[p] + ")" : "")),
-        h("td",{class:"pts"}, (calc.stb[p]?.pts ?? "–") + " pts" + (stbFin(g, p) != null ? " (final)" : "")))))),
+        h("td",{class:"pts"}, (calc.stb[p]?.pts ?? "–") + " pts" + (stbFin(g, p) != null ? " (final)" : retOf(g, p) ? " (" + retTxt(g, p) + ")" : "")))))),
       calc.pairs?.length ? [h("h3",{style:"margin:12px 0 0"}, "Match play"), calc.pairs.map(m=>matchLine(short(m.A), short(m.B), m, null))] : null,
       calc.doubles ? [h("h3",{style:"margin:12px 0 0"}, "Dobles mejor bola"), matchLine(calc.doubles.T1.map(short).join(" y "), calc.doubles.T2.map(short).join(" y "), calc.doubles, null)] : null,
       (()=>{ const bt = noMoney || !seeBets(g) ? null : betTotals(g, calc); if (!bt) return null;     // cuentas de las apuestas de ese partido
@@ -1042,7 +1050,7 @@ function openPlayerCard(g, p, calc){                                            
   }
   const box = h("div",{class:"kp-box pc-box", role:"dialog", "aria-label":"Tarjeta de " + pname(p)},
     h("h3",{style:"margin:0 0 2px"}, pname(p)),
-    h("p",{class:"note", style:"margin:0 0 10px"}, (c?.name || "Campo") + (g.tee ? " · barras " + g.tee : "") + " · " + fmtDate(g.date) + (g.hcp?.[p] != null ? " · hcp " + g.hcp[p] : "")),
+    h("p",{class:"note", style:"margin:0 0 10px"}, (c?.name || "Campo") + (g.tee ? " · barras " + g.tee : "") + " · " + fmtDate(g.date) + (g.hcp?.[p] != null ? " · hcp " + g.hcp[p] : "") + (retOf(g, p) ? " · " + retTxt(g, p) : "")),
     h("div",{class:"stack"}, body),
     h("button",{type:"button", class:"btn", style:"width:100%;margin-top:12px", onclick:close}, "Cerrar"));
   const wrap = h("div",{id:"pcard", class:"kp-wrap pc-wrap", onclick:e=>{ if (e.target === wrap) close(); }}, box);
@@ -1198,7 +1206,105 @@ function swapIn(game, out, inn, hcpIn, scoresIn){                               
   d.noPress = {}; d.pairStrokes = {};
   return d;
 }
-const started = g => Object.values(g.scores||{}).some(s=>s && Object.keys(s).length);
+const started = g => Object.values(g.scores||{}).some(s=>s && Object.keys(s).length) || Object.values(g.stbFinal||{}).some(v=>v != null) || Object.values(g.retired||{}).some(Boolean);
+// ---------- Baja, sustitución y retirada de un jugador con el partido ya generado ----------
+const canEditGame = g => canWrite && g.status === "playing" && (g.players.includes(myPid()) || isAdmin());
+const gameOfDay = (d, p) => { const e = Object.entries(S.games).find(([,x])=>x.date===d && !isLive(x) && x.status==="playing" && x.players.includes(p)); return e ? {id:e[0], ...e[1]} : null; };
+function hcpFor(g, p){                                                              // handicap de quien entra, con el mismo sistema con el que se generó el partido
+  if (g.hcpMode === "slope"){ const c = S.courses[g.courseId]; return slopeHcp(p, c, teeOf(g, c)); }
+  if (g.hcpMode === "fed" && !S.guests[p]){ const f = S.players[p]?.fed; return f == null || f === "" || isNaN(Number(f)) ? null : xr(Number(f)); }
+  return playHcp(p, lastDv);
+}
+function dropFrom(game, p){                                                         // devuelve el partido sin ese jugador (antes de empezar)
+  const d = {...game}, was = mpMode(game), keep = o => Object.fromEntries(Object.entries(o || {}).filter(([k])=>!k.split("__").includes(p))); delete d.id;
+  d.players = game.players.filter(x=>x!==p);
+  for (const k of ["hcp","scores","noPress","pairStrokes","betPrice","noIndivP"]) if (d[k]) d[k] = keep(d[k]);
+  if (game.players.length === 4){ delete d.teams; delete d.askTeams; delete d.dblX; delete d.minipool; if (d.betPrice) delete d.betPrice.dobles;   // eran 4: ya no hay dobles ni minipool
+    if (was === "dobles") d.noIndiv = false; }
+  return d;
+}
+async function fixSides(date, gids){                                               // partidos por fuera: siguen a sus jugadores; si uno se va o quedan juntos, se quitan
+  const loc = p => Object.keys(S.games).find(id=>S.games[id].date===date && !isLive(S.games[id]) && S.games[id].players.includes(p));
+  for (const [id, x] of Object.entries(S.sidebets || {})){ if (!x || x.date !== date || !(gids.includes(x.gA) || gids.includes(x.gB))) continue;
+    const a = loc(x.A), b = loc(x.B);
+    if (!a || !b || a === b) await db.doc("sidebets/"+id).delete();
+    else if (a !== x.gA || b !== x.gB) await db.doc("sidebets/"+id).update({gA:a, gB:b}); }
+}
+async function putGame(id, doc){ await db.doc("games/"+id).set(doc); S.games[id] = doc; }
+async function dropSignup(d, p){ const k = d + "_" + p;
+  if (S.signups[k]) await db.doc("signups/"+k).delete();
+  if (S.guests[p] && !Object.values(S.signups).some(s=>s.pid===p && s.date!==d)) await db.doc("guests/"+p).delete(); }
+function openDrop(g, p0){                                                           // antes del primer golpe: sustituir o dar de baja
+  const {close, show} = modal("gdrop");
+  const head = (t, back) => h("div",{class:"spread", style:"margin-bottom:10px"}, h("h3",{style:"margin:0"}, t), h("button",{class:"btn ghost small", type:"button", onclick: back || close}, back ? "← Atrás" : "Cerrar"));
+  const nm = p => S.guests[p] ? pname(p) : short(p), names = l => l.map(nm).join(", ");
+  const run = async (p, fn, msg) => { const now = S.games[g.id];                     // por si otro ha cambiado el partido mientras tanto
+    if (!now || started(now) || now.status !== "playing" || !now.players.includes(p)){ close(); return toast("El partido ha cambiado. Vuelve a abrirlo"); }
+    show(h("p",{style:"font-weight:700"}, "Guardando…")); await write(fn, msg); close(); render(); };
+  const who = () => show(head("¿Quién se da de baja?"), h("div",{class:"stack"}, g.players.map(p=>h("button",{class:"btn ghost", type:"button", onclick:()=>menu(p)}, pname(p)))));
+  const menu = p => { const back = p0 ? null : who, rest = g.players.filter(x=>x!==p);
+    const same = Object.entries(S.games).map(([id,x])=>({id,...x})).filter(x=>x.id!==g.id && x.date===g.date && x.courseId===g.courseId && (x.shift||null)===(g.shift||null) && !isLive(x) && x.status==="playing" && !started(x)).sort((a,b)=>(a.order||0)-(b.order||0));
+    const four = same.filter(x=>x.players.length===4), all = [g, ...same].sort((a,b)=>(a.order||0)-(b.order||0));
+    const pool = all.flatMap(x=>x.players).filter(x=>x!==p), sizes = same.length ? splitSizes(pool.length, pool.length) : null;
+    const quit = () => run(p, async ()=>{ await putGame(g.id, dropFrom(S.games[g.id], p)); await fixSides(g.date, [g.id]); await dropSignup(g.date, p); }, pname(p) + " dado de baja");
+    show(head(pname(p), back), h("p",{class:"note", style:"margin:0 0 10px"}, "Partido " + g.order + " · " + fmtDay(g.date) + (S.signups[g.date+"_"+p]?.booking ? ". Ojo: era quien cogía hora." : "")),
+      h("div",{class:"stack"},
+        h("button",{class:"btn", type:"button", onclick:()=>sub(p)}, "Poner un sustituto"),
+        rest.length >= 3 ? h("button",{class:"btn ghost", type:"button", onclick:quit}, "Quitarlo: queda un partido de " + rest.length) : null,
+        rest.length === 2 && four.length ? h("button",{class:"btn ghost", type:"button", onclick:()=>move(p, four)}, "Quitarlo y traer a uno de otro partido (3 + 3)") : null,
+        rest.length === 2 ? h("button",{class:"btn ghost", type:"button", onclick:quit}, "Quitarlo: queda un partido de 2") : null,
+        sizes && sizes.length <= all.length ? h("button",{class:"btn ghost", type:"button", onclick:()=>redraw(p, all, pool, sizes)}, "Quitarlo y volver a sortear (" + sizes.join(" + ") + ")") : null,
+        rest.length < 2 ? h("p",{class:"note", style:"margin:0"}, "Se quedaría un jugador solo. Pon un sustituto o elimina el partido.") : null)); };
+  const sub = p => { const busy = new Set(Object.values(S.games).filter(x=>x.date===g.date && !isLive(x)).flatMap(x=>x.players));
+    const inn = Object.values(S.signups).filter(s=>s.date===g.date && !busy.has(s.pid) && (S.players[s.pid] || S.guests[s.pid])).map(s=>s.pid);   // primero los apuntados que no tienen partido
+    const oth = activeIds().filter(x=>!busy.has(x) && !inn.includes(x));
+    const b = q => h("button",{class:"btn ghost", type:"button", onclick:()=>{ const D = hcpFor(g, q); if (D == null) return toast("No tengo el handicap de " + pname(q));
+      run(p, async ()=>{ await putGame(g.id, swapIn(S.games[g.id], p, q, D, null)); await fixSides(g.date, [g.id]);
+        const k = g.date + "_" + q, sh = g.shift || S.signups[g.date+"_"+p]?.shift || null;
+        if (S.signups[k]) await db.doc("signups/"+k).update({courseId:g.courseId}); else await db.doc("signups/"+k).set({date:g.date, pid:q, booking:false, at:Date.now(), by: myPid() || "admin", courseId:g.courseId, shift:sh});
+        await dropSignup(g.date, p); }, pname(q) + " entra por " + pname(p)); }}, pname(q));
+    show(head("¿Quién entra por " + nm(p) + "?", ()=>menu(p)), h("div",{class:"stack"},
+      inn.length ? [h("span",{class:"note", style:"font-weight:700"}, "Apuntados sin partido"), inn.map(b)] : null,
+      oth.length ? [h("span",{class:"note", style:"font-weight:700"}, "Otros jugadores"), oth.map(b)] : null,
+      !inn.length && !oth.length ? h("p",{class:"note"}, "No queda nadie libre ese día.") : null)); };
+  const move = (p, four) => show(head("¿Quién se cambia de partido?", ()=>menu(p)), h("p",{class:"note", style:"margin:0 0 10px"}, "Pasa a jugar con " + names(g.players.filter(x=>x!==p)) + "."),
+    h("div",{class:"stack"}, four.map(x=>[h("span",{class:"note", style:"font-weight:700"}, "Partido " + x.order), x.players.map(q=>h("button",{class:"btn ghost", type:"button", onclick:()=>
+      run(p, async ()=>{ const src = S.games[x.id]; if (!src || started(src) || !src.players.includes(q)) throw new Error("cambiado");
+        const d = dropFrom(S.games[g.id], p); d.players = [...d.players, q]; d.hcp = {...d.hcp, [q]: src.hcp[q]};
+        await putGame(x.id, dropFrom(src, q)); await putGame(g.id, d); await fixSides(g.date, [g.id, x.id]); await dropSignup(g.date, p); }, pname(p) + " dado de baja. " + pname(q) + " cambia de partido")}, pname(q)))])));
+  const redraw = (p, all, pool, sizes) => show(head("Volver a sortear", ()=>menu(p)), h("p",{style:"margin:0 0 10px"}, "Se deshacen los " + all.length + " partidos sin empezar y se sortean otra vez los " + pool.length + " jugadores (" + sizes.join(" + ") + "). Se conservan los handicaps y las horas de salida. Las apuestas ya puestas en esos partidos se borran."),
+    h("button",{class:"btn", type:"button", onclick:()=>run(p, async ()=>{
+      if (all.some(x=>!S.games[x.id] || started(S.games[x.id]) || S.games[x.id].players.join() !== x.players.join())) throw new Error("cambiado");
+      const hcp = Object.assign({}, ...all.map(x=>S.games[x.id].hcp)), sh = shuffle(pool); let k = 0;
+      for (let i = 0; i < sizes.length; i++){ const o = S.games[all[i].id], ps = sh.slice(k, k += sizes[i]), doc = {scores:{}, status:"playing", draw:"sorteo", players:ps, hcp:Object.fromEntries(ps.map(x=>[x, hcp[x]]))};
+        for (const f of ["date","courseId","hcpMode","seasonId","order","createdAt","createdBy","tee","shift","teeTime","startHole"]) if (o[f] !== undefined) doc[f] = o[f];
+        if (ps.length === 4){ doc.teams = [[ps[0],ps[1]],[ps[2],ps[3]]]; doc.askTeams = true; }
+        await putGame(all[i].id, doc); }
+      for (const x of all.slice(sizes.length)){ await db.doc("games/"+x.id).delete(); delete S.games[x.id]; }
+      await fixSides(g.date, all.map(x=>x.id)); await dropSignup(g.date, p); }, pname(p) + " dado de baja. Partidos sorteados otra vez")}, "Sortear otra vez"));
+  p0 ? menu(p0) : who();
+}
+function openRetire(g, p0){                                                         // con el partido empezado: lo jugado se queda y el resto sigue
+  const {close, show} = modal("gret"), cand = g.players.filter(p=>!retOf(g, p) && stbFin(g, p) == null), ord = holeOrder(g);
+  if (!cand.length){ close(); return toast("No queda nadie a quien retirar"); }
+  const st = {p: p0 && cand.includes(p0) ? p0 : cand.length === 1 ? cand[0] : "", solo:true}; st.h = null;
+  const draw = () => { const T = teamsOf(g), mate = st.p && T ? T.find(t=>t.includes(st.p)).find(x=>x!==st.p) : null, first = st.p ? ord.find(i=>g.scores?.[st.p]?.[i+1] == null) : null;
+    if (st.p && st.h == null) st.h = (first ?? ord[17]) + 1;
+    const lost = st.p ? ord.slice(ord.indexOf(st.h - 1)).filter(i=>g.scores?.[st.p]?.[i+1] != null) : [];
+    const psel = h("select",{id:"ret-p"}, h("option",{value:""}, "Elige jugador…"), cand.map(p=>h("option",{value:p, selected:p===st.p}, pname(p)))); psel.addEventListener("change", ()=>{ st.p = psel.value; st.h = null; draw(); });
+    const hsel = h("select",{id:"ret-h"}, ord.map(i=>h("option",{value:i+1, selected:i+1===st.h}, "Hoyo " + (i+1)))); hsel.addEventListener("change", ()=>{ st.h = Number(hsel.value); draw(); });
+    show(h("div",{class:"spread", style:"margin-bottom:10px"}, h("h3",{style:"margin:0"}, "Retirar a un jugador"), h("button",{class:"btn ghost small", type:"button", onclick:close}, "Cerrar")),
+      h("div",{class:"stack"}, h("label",{for:"ret-p"}, "¿Quién se retira?", psel), st.p ? h("label",{for:"ret-h"}, "Primer hoyo que ya no juega", hsel) : null,
+        mate && !retOf(g, mate) ? h("div",{}, h("span",{class:"note", style:"font-weight:700"}, "¿Qué pasa con el dobles?"), h("div",{class:"seg", role:"group", "aria-label":"Dobles"}, [[true, short(mate) + " sigue solo"],[false, "Se queda como está"]].map(([v,l])=>h("button",{type:"button", "aria-pressed": st.solo===v ? "true" : "false", onclick:()=>{ st.solo = v; draw(); }}, l)))) : null,
+        st.p ? h("p",{class:"note", style:"margin:0"}, "Sus hoyos jugados se quedan y los demás seguís. Sus individuales cuentan como estén en ese momento. Esta vuelta no le cuenta para el handicap ni para el ranking.") : null,
+        lost.length ? h("p",{style:"margin:0;color:var(--bad);font-weight:600"}, "Se quitan sus golpes ya metidos en " + (lost.length === 1 ? "el hoyo " : "los hoyos ") + lost.map(i=>i+1).join(", ") + ".") : null,
+        h("button",{class:"btn", type:"button", disabled:!st.p, onclick:async ()=>{ close(); const old = {}, wipe = {}; for (const i of lost){ old[i+1] = g.scores[st.p][i+1]; wipe[i+1] = null; }
+          await patchGame(g.id, {retired:{[st.p]:{from:st.h, solo:st.solo, old:lost.length ? old : null, at:Date.now(), by:myPid() || "admin"}}, ...(lost.length ? {scores:{[st.p]:wipe}} : {})}, pname(st.p) + " se retira en el hoyo " + st.h); }}, "Retirar"))); };
+  draw();
+}
+async function patchGame(id, patch, msg){ if (await write(()=>db.doc("games/"+id).update(patch), msg) && S.games[id]) S.games[id] = deepMerge(JSON.parse(JSON.stringify(S.games[id])), patch); render(); }
+const unRetire = (g, p) => patchGame(g.id, {retired:{[p]:null}, ...(retOf(g, p)?.old ? {scores:{[p]:retOf(g, p).old}} : {})}, pname(p) + " vuelve al partido");
+
 function changePlayers(g){
   const others = Object.entries(S.games).filter(([id,x])=>id!==g.id && x.date===g.date && x.status==="playing" && !started(x) && !isLive(x) && !isLive(g));
   const busy = new Set(Object.values(S.games).filter(x=>x.date===g.date).flatMap(x=>x.players));
@@ -1211,7 +1317,7 @@ function changePlayers(g){
     sel.addEventListener("change", async ()=>{
       const v = sel.value; if (!v) return;
       if (v.startsWith("p:")){
-        const q = v.slice(2), D = playHcp(q, lastDv);
+        const q = v.slice(2), D = hcpFor(g, q);
         if (D == null) return toast("No tengo el handicap de " + pname(q));
         await write(()=>db.doc("games/"+g.id).set(swapIn(g, p, q, D, null)), pname(q) + " entra por " + pname(p));
       } else {
@@ -1313,7 +1419,7 @@ function scorecard(g){
   const editable = g.status !== "validated" && canWrite && (g.players.includes(me) || isAdmin());
   const calc = gameCalc(g, c), sb = seeBets(g);
   const ord = holeOrder(g);                                                        // orden de juego (se puede salir por otro hoyo que el 1)
-  if (curHole[g.id] == null){ let f = ord[17]; for (const i of ord) if (g.players.some(p=>stbFin(g,p)==null && g.scores?.[p]?.[i+1]==null)){ f = i; break; } curHole[g.id] = f; }
+  if (curHole[g.id] == null){ let f = ord[17]; for (const i of ord) if (g.players.some(p=>needHole(g, p, i))){ f = i; break; } curHole[g.id] = f; }
   const hole = curHole[g.id], hpos = ord.indexOf(hole);
   const out = [h("div",{class:"row"}, h("button",{class:"btn ghost small", type:"button", onclick:()=>{ openGame = null; render(); }}, "← Partidos"), statusChip(g))];
   { const ch = Object.entries(g.changes || {}).filter(([,x])=>x && me && x.orig === me && !x.seen).sort((a,b)=>(a[1].at||0)-(b[1].at||0));   // te han cambiado un resultado que metiste tú
@@ -1371,6 +1477,8 @@ function scorecard(g){
     const pts = calc.holes[p][hole];
     if (stbFin(g, p) != null) return h("div",{class:"prow"}, h("div",{class:"pn"}, h("span",{title:pname(p)}, short(p)), h("small",{}, "Solo resultado final, sin hoyos")),
       h("span",{class:"big"}, stbFin(g, p) + " pts"));
+    if (retAt(g, p, hole)) return h("div",{class:"prow"}, h("div",{class:"pn"}, h("span",{title:pname(p)}, short(p)), h("small",{}, "Retirado en el hoyo " + retOf(g, p).from + " · " + calc.stb[p].pts + " pts en " + calc.stb[p].holes + (calc.stb[p].holes === 1 ? " hoyo" : " hoyos"))),
+      editable && g.status === "playing" ? confirmBtn("Vuelve a jugar", "ghost small", ()=>unRetire(g, p)) : h("span",{class:"chip warn"}, "Retirado"));
     return h("div",{class:"prow"},
       h("div",{class:"pn"}, h("span",{title:pname(p)}, short(p)), " ", (()=>{ const st = cH.stb[p], d = 2*st.holes - st.pts;   // contra el campo: negativo = mejor que su handicap
           return h("span",{class:"vsc " + (d<0?"pos-up":d>0?"pos-dn":""), title:"Contra el campo: " + st.pts + " pts en " + st.holes + (st.holes===1?" hoyo":" hoyos")}, st.holes ? (d>0?"+":d<0?"−":"") + Math.abs(d) : "0"); })(),
@@ -1445,7 +1553,7 @@ function scorecard(g){
     h("div",{}, rows),
     h("div",{class:"row", style:"justify-content:space-between;margin-top:10px"},
       h("button",{class:"btn ghost", type:"button", disabled: hpos===0, onclick:()=>{ curHole[g.id] = ord[hpos-1]; render(); }}, "← Anterior"),
-      (()=>{ const blanks = editable ? g.players.filter(p=>stbFin(g,p)==null && g.scores?.[p]?.[hole+1]==null) : [];
+      (()=>{ const blanks = editable ? g.players.filter(p=>needHole(g, p, hole)) : [];
         const savePar = ()=>{ if (!blanks.length) return; const patch = {}; for (const p of blanks){ patch[p] = {[hole+1]: c.par[hole]}; localScore(g.id, p, hole+1, c.par[hole]); } queueUpdate("games/"+g.id, {scores:patch}); };
         const mustAll = () => { if (inputMode === "kp" && blanks.length){ toast("No has metido el resultado de todos los jugadores"); return true; } return false; };   // con números, hay que meterlos todos
         if (hpos === 17) return h("button",{class:"btn", type:"button", disabled: !blanks.length, onclick:()=>{ if (mustAll()) return; savePar(); render(); }}, blanks.length ? "Guardar hoyo " + (hole+1) : "Hoyo " + (hole+1) + " guardado");
@@ -1495,7 +1603,7 @@ function scorecard(g){
       const L = ["LPH Golf · " + c.name + " · " + fmtDate(g.date), "Par:    " + c.par.slice(0,9).join(" ") + " | " + c.par.slice(9).join(" ")];
       for (const p of g.players){ const sc = [...Array(18).keys()].map(i=>{ const v = g.scores?.[p]?.[i+1]; return v == null ? "-" : v === PICK ? "X" : String(v); });
         const md = [...Array(18).keys()].map(i=>medalOf(g, p, c, i) || 0), sum = a => a.reduce((t,v)=>t+v, 0);
-        L.push("", pname(p) + " (hcp " + fmtH(g.hcp[p]) + ")" + (stbFin(g,p) != null ? ": solo Stableford final " + stbFin(g,p) + " pts" : ""));
+        L.push("", pname(p) + " (hcp " + fmtH(g.hcp[p]) + ")" + (stbFin(g,p) != null ? ": solo Stableford final " + stbFin(g,p) + " pts" : retOf(g,p) ? ", " + retTxt(g,p) : ""));
         if (stbFin(g,p) == null) L.push("Ida:    " + sc.slice(0,9).join(" ") + "  = " + sum(md.slice(0,9)), "Vuelta: " + sc.slice(9).join(" ") + "  = " + sum(md.slice(9)), "Total " + sum(md) + " golpes · " + calc.stb[p].pts + " pts Stableford"); }
       return L.join("\n"); };
     const shareBtn = h("button",{class:"btn ghost small", type:"button", onclick:async ()=>{ const t = shareTxt();
@@ -1544,9 +1652,11 @@ function scorecard(g){
   if (editable && g.status === "playing" && !started(g)) out.push(changePlayers(g));   // solo antes de empezar
   const act = h("div",{class:"row"});
   if (editable){
-    const missing = []; for (let i = 0; i < 18; i++) if (g.players.some(p=>stbFin(g,p)==null && g.scores?.[p]?.[i+1]==null)) missing.push(i+1);
+    if (g.status === "playing" && !isLive(g) && !started(g)) act.append(h("button",{class:"btn ghost", type:"button", onclick:()=>openDrop(g)}, "Dar de baja o sustituir"));
+    if (g.status === "playing" && started(g) && g.players.length > 1) act.append(h("button",{class:"btn ghost", type:"button", onclick:()=>openRetire(g)}, "Retirar a un jugador"));
+    const missing = []; for (let i = 0; i < 18; i++) if (g.players.some(p=>needHole(g, p, i))) missing.push(i+1);
     if (g.status === "playing" && missing.length) act.append(h("button",{class:"btn", type:"button", disabled:true}, "Terminar partido"),
-      h("p",{class:"note", style:"flex-basis:100%"}, "Solo se puede terminar con los 18 hoyos completos. Faltan: " + missing.join(", ") + ". Si no vais a acabar, eliminad el partido."));
+      h("p",{class:"note", style:"flex-basis:100%"}, "Solo se puede terminar con los 18 hoyos completos. Faltan: " + missing.join(", ") + ". Si alguien se va, pulsa «Retirar a un jugador». Si no vais a acabar ninguno, eliminad el partido."));
     if (g.status === "playing" && !missing.length) act.append(h("button",{class:"btn", type:"button", onclick:()=> write(()=>db.doc("games/"+g.id).update({status:"validated", finishedBy: me || "admin", finishedAt:Date.now(), validatedBy: me || "admin", validatedAt:Date.now()}), "Partido terminado")}, "Terminar partido"));
     if (g.status === "finished"){
       const peña = g.players.filter(p=>S.players[p]);
@@ -1598,8 +1708,9 @@ function betTotals(g, calc){                                                    
 const poolKey = (date, cid) => date + "_" + (cid || "");
 function poolCalc(date, cid){                                                       // pool del día en un campo: tarifa por jugador, el ganador (o ganadores) se lo lleva todo
   const gs = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g=>g.date===date && g.courseId===cid && !isLive(g)), c = S.courses[cid];
-  const pl = gs.flatMap(g=>g.players), N = pl.length; if (N < 6 || !c) return null;
-  const pts = {}; for (const g of gs){ const k = gameCalc(g, c); for (const p of g.players) pts[p] = k.stb[p].pts; }
+  const inP = (g, p) => !retOf(g, p) || hasScores(g, p);                           // quien se retira sin jugar ningún hoyo no entra en la pool
+  const pl = gs.flatMap(g=>g.players.filter(p=>inP(g, p))), N = pl.length; if (N < 6 || !c) return null;
+  const pts = {}; for (const g of gs){ const k = gameCalc(g, c); for (const p of g.players) if (inP(g, p)) pts[p] = k.stb[p].pts; }
   const pf = Number(S.pools?.[poolKey(date,cid)]?.fee) || Number(S.pools?.[poolKey(date,"")]?.fee) || 0, fee = pf > 0 ? pf : 0;   // también la puesta en Apuntarse antes de elegir campo
   const pd = S.pools?.[poolKey(date,cid)] || S.pools?.[poolKey(date,"")] || {}, first = firstPct(pd.first);   // % del bote al primero; el resto al segundo
   const max = Math.max(...pl.map(p=>pts[p])), win = pl.filter(p=>pts[p]===max), W = win.length, money = {}, pot = fee*N;
@@ -1774,7 +1885,7 @@ function viewRanking(dv){
     const gs = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g=>g.date===today && !isLive(g));   // las de directo no salen
     const rows = gs.flatMap(g=>{ const c = gameCalc(g, S.courses[g.courseId]); return g.players.filter(p=>S.players[p]).map(p=>({p, g, pts:c.stb[p].pts, holes:c.stb[p].holes})); })
       .map(r=>({...r, rel: 2*r.holes - r.pts}))                                // contra el campo: negativo = mejor que su handicap
-      .sort((a,b)=> (b.holes?1:0)-(a.holes?1:0) || a.rel-b.rel || b.pts-a.pts || (a.g.hcp[a.p]-b.g.hcp[b.p]) || (rnd(a.p)-rnd(b.p)));
+      .sort((a,b)=> (b.holes?1:0)-(a.holes?1:0) || (retOf(a.g,a.p)?1:0)-(retOf(b.g,b.p)?1:0) || a.rel-b.rel || b.pts-a.pts || (a.g.hcp[a.p]-b.g.hcp[b.p]) || (rnd(a.p)-rnd(b.p)));
     const diff = r => { if (!r.holes) return "sin empezar"; const d = r.rel; return d === 0 ? "0" : (d > 0 ? "+" + d : "−" + Math.abs(d)); };
     let pos = 0, prev = null;
     out.push(card("Clasificación del día", fmtDay(today) + ". Ordenado por cómo va cada uno contra el campo, entre paréntesis: negativo si va mejor que su handicap (más de 2 puntos por hoyo) y positivo si va peor. También salen los puntos Stableford y el hoyo por el que va.",
@@ -1783,7 +1894,7 @@ function viewRanking(dv){
         h("tbody",{}, rows.map((r,i)=>{ if (r.rel !== prev){ pos = i+1; prev = r.rel; }
           return h("tr",{class:(pos===1?"top ":"")+(r.p===me?"me":"")}, h("td",{class:"pos"}, h("span",{}, pos)), h("td",{class:"name"}, pname(r.p), h("div",{class:"note"}, "Partido " + r.g.order)),
             h("td",{}, h("span",{class:"big"}, r.pts), " ", h("span",{class: r.rel<0?"pos-up":r.rel>0?"pos-dn":""}, "(" + diff(r) + ")")),
-            h("td",{class:"big"}, r.holes === 18 ? "F" : r.holes || "–")); }))))
+            h("td",{class:"big"}, retOf(r.g, r.p) ? "Ret." : r.holes === 18 ? "F" : r.holes || "–")); }))))
       : h("p",{class:"empty"}, "Hoy no hay partidos. Cuando se generen, aquí verás cómo va cada jugador en directo.")));
   }
   if (rankTab === "stb"){
@@ -1874,7 +1985,7 @@ function dayPdf(d, rows, diff){                                                 
   let pos = 0, prev = null;
   rows.forEach((r, i) => { if (r.rel !== prev){ pos = i + 1; prev = r.rel; } if (y < M + 20) top();
     const dv = diff(r), col = !r.holes ? "0.45 0.45 0.45" : r.rel < 0 ? "0.1 0.55 0.2" : r.rel > 0 ? "0.85 0.1 0.1" : "0 0 0";
-    ops += T(X[0], y, pos, {s:18}) + T(X[1], y, pname(r.p).slice(0, 24), {s:18}) + T(X[2], y, r.pts, {s:20}) + T(X[3], y, r.holes ? dv : "-", {s:18, c:col}) + T(X[4], y, r.holes === 18 ? "F" : r.holes || "-", {s:18});
+    ops += T(X[0], y, pos, {s:18}) + T(X[1], y, pname(r.p).slice(0, 24), {s:18}) + T(X[2], y, r.pts, {s:20}) + T(X[3], y, r.holes ? dv : "-", {s:18, c:col}) + T(X[4], y, retOf(r.g, r.p) ? "Ret." : r.holes === 18 ? "F" : r.holes || "-", {s:18});
     ops += L(y - 10); y -= RH; });
   pages.push(ops);
   savePdf(pdfBytes(pages, W, H), "clasificacion-LPH-" + d + ".pdf");
@@ -1911,7 +2022,7 @@ function gamePdf(g){                                                            
       const fin = stbFin(g, p), md = i => medalOf(g, p, c, i) || 0, pts = i => calc.holes[p][i] || 0;
       const sumM = ([a,b]) => { let t = 0, any = false; for (let i = a; i < b; i++) if (g.scores?.[p]?.[i+1] != null){ t += md(i); any = true; } return any ? t : ""; };
       const sumP = ([a,b]) => { let t = 0; for (let i = a; i < b; i++) t += pts(i); return t; };
-      ops += T(M, y, short(p), {s:24}) + T(M, y - 26, "hcp " + fmtH(g.hcp?.[p]), {s:16, c:GREY});
+      ops += T(M, y, short(p), {s:24}) + T(M, y - 26, "hcp " + fmtH(g.hcp?.[p]) + (retOf(g, p) ? " · ret." : ""), {s:16, c:GREY});
       if (fin != null) ops += T(cx(0), y, "Solo Stableford final: " + fin + " pts", {s:24});
       else cols.forEach((col, k) => {
         if (col.sum){ ops += TC(cx(k), cw, y, sumM(col.sum), {s:36}) + TC(cx(k), cw, y - 28, sumP(col.sum), {s:22, c:GREEN}); return; }
@@ -2132,14 +2243,14 @@ function viewPerfil(dv){
   out.push((()=>{                                                                  // vueltas Stableford de la temporada; en rojo las que cuentan para la media
     const N = stbBest(), btn = h("button",{class:"btn" + (stbHistOpen ? " ghost" : ""), type:"button", "aria-expanded": stbHistOpen ? "true" : "false", onclick:()=>{ stbHistOpen = !stbHistOpen; render(); }}, stbHistOpen ? "Ocultar resultados" : "Ver resultados Stableford");
     if (!stbHistOpen) return card("Resultados Stableford de esta temporada", null, btn);
-    const rows = dv.val.filter(g=>g.seasonId===curSeason() && g.players.includes(pid)).map(g=>({g, d:g.date, c:S.courses[g.courseId], pts:dv.calc[g.id].stb[pid].pts, ok:!!S.courses[g.courseId]?.ranking}));
+    const rows = dv.val.filter(g=>g.seasonId===curSeason() && g.players.includes(pid)).map(g=>({g, d:g.date, c:S.courses[g.courseId], pts:dv.calc[g.id].stb[pid].pts, ok:!!S.courses[g.courseId]?.ranking && !retOf(g, pid)}));
     const used = new Set(rows.filter(r=>r.ok).sort((a,b)=>b.pts-a.pts || a.d.localeCompare(b.d)).slice(0,N).map(r=>r.g.id));
     const avg = used.size ? rows.filter(r=>used.has(r.g.id)).reduce((t,r)=>t+r.pts,0)/used.size : null;
     rows.sort((a,b)=>b.d.localeCompare(a.d) || (b.g.order||0)-(a.g.order||0));
     return card("Resultados Stableford de esta temporada", null, btn,
-      rows.length ? [h("p",{class:"note"}, "Toca un resultado para ver su tarjeta. En rojo, las " + N + " mejores, que cuentan para la media del ranking Stableford" + (avg !== null ? " (media " + fmt1(avg) + " con " + used.size + (used.size === 1 ? " vuelta" : " vueltas") + ")." : ".") + (rows.some(r=>!r.ok) ? " En gris, campos que no cuentan para el ranking." : "")),
+      rows.length ? [h("p",{class:"note"}, "Toca un resultado para ver su tarjeta. En rojo, las " + N + " mejores, que cuentan para la media del ranking Stableford" + (avg !== null ? " (media " + fmt1(avg) + " con " + used.size + (used.size === 1 ? " vuelta" : " vueltas") + ")." : ".") + (rows.some(r=>!r.ok) ? " En gris, vueltas que no cuentan para el ranking (otro campo o retirado)." : "")),
         h("table",{class:"stbh"}, h("tbody",{}, rows.map(r=>h("tr",{class: (used.has(r.g.id) ? "used" : (r.ok ? "" : "off")) + (canSee(r.g) ? " go" : ""), title: canSee(r.g) ? "Ver la tarjeta" : null, onclick: canSee(r.g) ? ()=>openPlayerCard(r.g, pid, dv.calc[r.g.id]) : null},
-          h("td",{}, fmtDate(r.d)), h("td",{}, r.c?.name || "Campo"), h("td",{class:"pts"}, r.pts + " pts")))))]
+          h("td",{}, fmtDate(r.d)), h("td",{}, (r.c?.name || "Campo") + (retOf(r.g, pid) ? " (retirado)" : "")), h("td",{class:"pts"}, r.pts + " pts")))))]
       : h("p",{class:"empty"}, "Todavía no hay vueltas terminadas esta temporada."));
   })());
   out.push((()=>{                                                                  // media de golpes por hoyo (X = doble bogey sin golpe, triple con golpe)
@@ -2774,7 +2885,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; });
   render();
 }
-const APP_VER = "v20261220205912";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261222052000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz")) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
