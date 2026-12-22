@@ -1310,6 +1310,28 @@ function openRetire(g, p0){                                                     
 async function patchGame(id, patch, msg){ if (await write(()=>db.doc("games/"+id).update(patch), msg) && S.games[id]) S.games[id] = deepMerge(JSON.parse(JSON.stringify(S.games[id])), patch); render(); }
 const unRetire = (g, p) => patchGame(g.id, {retired:{[p]:null}, ...(retOf(g, p)?.old ? {scores:{[p]:retOf(g, p).old}} : {})}, pname(p) + " vuelve al partido");
 
+function startPatch(g, v){                                                           // cambiar la salida: los «no presea más» se guardan por orden de juego y pasan a la posición nueva de su hoyo
+  const a = holeOrder(g), b = holeOrder({startHole:v}), mv = x => x == null || x >= 16 ? x : Math.max(0, b.indexOf(a[x + 1]) - 1), patch = {startHole:v};
+  for (const [k, x] of Object.entries(g.noPress || {})) if (x != null) (patch.noPress ||= {})[k] = typeof x === "object" ? {...x, h: mv(x.h)} : mv(x);
+  for (const [k, x] of Object.entries(g.dblStop || {})) if (x != null) (patch.dblStop ||= {})[k] = mv(x);
+  return patch;
+}
+async function setStart(g, v){
+  const old = S.games[g.id] || g, patch = startPatch(old, v), prev = {startHole: old.startHole ?? null, ...(patch.noPress ? {noPress: old.noPress} : {}), ...(patch.dblStop ? {dblStop: old.dblStop} : {})};
+  S.games[g.id] = deepMerge(structuredClone(old), patch);
+  if (!started(old)) curHole[g.id] = v - 1;                                          // sin golpes: a ese hoyo; empezado: se queda en el que estás
+  render(); if (!await write(()=>db.doc("games/"+g.id).update(patch), "Salida por el hoyo " + v)){ S.games[g.id] = {...S.games[g.id], ...prev}; render(); }   // si no se guarda, vuelve como estaba
+}
+function startPick(g, done){                                                         // botones para elegir el hoyo de salida
+  const go = v => { done?.(); setStart(g, v); };
+  const sel = h("select",{"aria-label":"Otro hoyo de salida", onchange:e=>{ if (e.target.value) go(Number(e.target.value)); }}, h("option",{value:""}, "Otro hoyo…"), [...Array(18).keys()].filter(i=>i !== 0 && i !== 9).map(i=>h("option",{value:i+1}, "Hoyo " + (i+1))));
+  return h("div",{class:"stack"}, h("div",{class:"row"}, [1,10].map(v=>h("button",{class:"btn", type:"button", style:"flex:1;font-size:20px", onclick:()=>go(v)}, "Hoyo " + v))), sel);
+}
+function openStart(g){
+  const {close, show} = modal("gstart");
+  show(h("div",{class:"spread", style:"margin-bottom:10px"}, h("h3",{style:"margin:0"}, "¿Por qué hoyo salisteis?"), h("button",{class:"btn ghost small", type:"button", onclick:close}, "Cerrar")),
+    h("p",{class:"note", style:"margin:0 0 10px"}, "Ahora: hoyo " + startOf(g) + "." + (started(g) ? " Los golpes no cambian; el match play y los presses se vuelven a contar desde el hoyo que elijas." : "")), startPick(g, close));
+}
 function changePlayers(g){
   const others = Object.entries(S.games).filter(([id,x])=>id!==g.id && x.date===g.date && x.status==="playing" && !started(x) && !isLive(x) && !isLive(g));
   const busy = new Set(Object.values(S.games).filter(x=>x.date===g.date).flatMap(x=>x.players));
@@ -1514,7 +1536,8 @@ function scorecard(g){
         h("button",{type:"button", class:"x", title:"Bola levantada", "aria-label":"Bola levantada de "+pname(p), onclick:()=> set(v===PICK ? null : PICK)}, "X"))
         : h("span",{class:"big", style:"font-size:48px;line-height:1;min-width:64px;text-align:center"}, v==null ? "–" : v===PICK ? "X" : v));   // partido cerrado: golpes bien grandes
   });
-  out.push(card(null, null,
+  if (editable && g.status === "playing" && !started(g) && g.startHole == null) out.push(card("¿Por qué hoyo salís?", "Elígelo antes de meter el primer resultado. El match play y los presses se cuentan desde ese hoyo.", startPick(g)));   // obligatorio: así no se olvida
+  else out.push(card(null, null,
     h("div",{class:"hole-head"}, h("div",{class:"n"}, "Hoyo " + (hole+1)),
       h("div",{class:"meta"}, c.name + " · Par " + c.par[hole] + " · Índice " + c.si[hole] + (startOf(g) !== 1 ? " · Salida por el " + startOf(g) : ""))),
     (()=>{ const ms = [...(calc.doubles ? [{key:"dobles", lab:"El dobles"}] : []), ...calc.pairs.map(m=>({key:m.key, lab:"El partido " + short(m.A) + " – " + short(m.B)}))];   // halved: partidos empatados de mutuo acuerdo en este hoyo
@@ -1551,10 +1574,8 @@ function scorecard(g){
                 close(); write(()=>db.doc("games/"+g.id).update({gimme:patch}), "Putt dado guardado"); }}, "Guardar") : null)); };
         draw(); }}, "Dar putt") : null;
       return msg || msg2 || btn ? h("div",{}, msg, msg2, btn ? h("div",{style:"display:flex;justify-content:flex-end"}, btn2, btn) : null) : null; })(),   // en verde, encima de la columna de golpes
-    editable && g.status === "playing" && !started(g) ? (()=>{                     // hoyo de salida: solo antes de meter el primer golpe
-      const sel = h("select",{id:"start-"+g.id, style:"max-width:110px"}, [...Array(18).keys()].map(i=>h("option",{value:i+1, selected: i+1 === startOf(g)}, "Hoyo " + (i+1))));
-      sel.addEventListener("change", ()=>{ const v = Number(sel.value); curHole[g.id] = v - 1; S.games[g.id] = {...S.games[g.id], startHole:v}; write(()=>db.doc("games/"+g.id).update({startHole:v}), "Salida por el hoyo " + v); render(); });
-      return h("label",{for:"start-"+g.id, style:"flex-direction:row;align-items:center;gap:8px;margin:0 0 8px"}, h("span",{class:"note"}, "Salida por el"), sel); })() : null,
+    editable && g.status === "playing" && !Object.values(g.retired || {}).some(Boolean) ? h("div",{class:"row", style:"align-items:center;gap:8px;margin:0 0 8px"}, h("span",{class:"note"}, "Salida por el hoyo " + startOf(g)),   // se puede corregir mientras se juega
+      h("button",{class:"btn ghost small", type:"button", onclick:()=>openStart(g)}, "Cambiar salida")) : null,
     h("div",{}, rows),
     h("div",{class:"row", style:"justify-content:space-between;margin-top:10px"},
       h("button",{class:"btn ghost", type:"button", disabled: hpos===0, onclick:()=>{ curHole[g.id] = ord[hpos-1]; render(); }}, "← Anterior"),
@@ -2890,7 +2911,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; });
   render();
 }
-const APP_VER = "v20261222140000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261222183000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz")) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
