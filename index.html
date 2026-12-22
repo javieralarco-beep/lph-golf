@@ -1317,11 +1317,14 @@ function startPatch(g, v){                                                      
   for (const [k, x] of Object.entries(g.dblStop || {})) if (x != null) (patch.dblStop ||= {})[k] = mv(x);
   return patch;
 }
+const needBets = g => { const me = myPid(); return !!(g.askTeams && g.status === "playing" && g.players.length === 4 && me && g.players.includes(me) && canWrite && !started(g)); };   // falta preguntar apuestas y compañero de dobles
 async function setStart(g, v){
   const old = S.games[g.id] || g, patch = startPatch(old, v), prev = {startHole: old.startHole ?? null, ...(patch.noPress ? {noPress: old.noPress} : {}), ...(patch.dblStop ? {dblStop: old.dblStop} : {})};
   S.games[g.id] = deepMerge(structuredClone(old), patch);
   curStart[g.id] = v; if (!started(old)) curHole[g.id] = v - 1;                                          // sin golpes: a ese hoyo; empezado: se queda en el que estás
-  render(); if (!await write(()=>db.doc("games/"+g.id).update(patch), "Salida por el hoyo " + v)){ S.games[g.id] = {...S.games[g.id], ...prev}; render(); }   // si no se guarda, vuelve como estaba
+  render(); if (!await write(()=>db.doc("games/"+g.id).update(patch), "Salida por el hoyo " + v)){ S.games[g.id] = {...S.games[g.id], ...prev}; render(); return; }   // si no se guarda, vuelve como estaba
+  const now = S.games[g.id];
+  if (old.startHole == null && now && needBets(now) && openGame === g.id && !["bwiz","kpad","gstart"].some(x=>document.getElementById(x))) openBetsWizard({...now, id:g.id});   // recién elegida la salida: apuestas y compañero, antes de apuntar
 }
 function startPick(g, done){                                                         // botones para elegir el hoyo de salida
   const go = v => { done?.(); setStart(g, v); };
@@ -1456,7 +1459,7 @@ function scorecard(g){
       h("button",{class:"btn small", type:"button", onclick:()=>{ const patch = {}; for (const [k] of ch) patch[k] = {seen:true}; write(()=>db.doc("games/"+g.id).update({changes:patch})); }}, "Entendido"))); }
   if (editable && g.status === "playing" && g.players.length >= 2 && courseReady(c)) out.push(h("button",{class:"btn", type:"button", onclick:()=>openBetsWizard(g)}, "Apuestas"));
   if (!courseReady(c)){ out.push(card(c?.name || "Campo", "A este campo le falta la tarjeta (par e índice de cada hoyo). El administrador puede completarla en Admin.")); return out; }
-  const needTeams = !!(g.askTeams && g.status === "playing" && g.players.length === 4 && me && g.players.includes(me) && canWrite && !started(g));   // se pregunta al meter el primer resultado
+  const needTeams = needBets(g);   // se pregunta al meter el primer resultado
   const askPartner = then => {                                                    // ¿con quién juegas el dobles?
     document.getElementById("sure")?.remove();
     const close = () => wrap.remove();
@@ -2955,9 +2958,9 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; });
   render();
 }
-const APP_VER = "v20261222190000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261222194000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
-  if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox")) location.reload(); } catch {} }
+  if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart")) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
 setInterval(checkVersion, 10*60000);
 let seenAt = 0, seenOn = false;                                                                     // último uso de la app (lo ve el administrador)
