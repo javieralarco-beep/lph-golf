@@ -640,14 +640,14 @@ function viewDias(dv){
               return g.length ? h("div",{}, h("div",{style:"font-weight:700;font-size:14px;color:" + (k ? "var(--fg)" : "var(--warn)")}, l + " (" + g.length + ")"), h("div",{class:"who-row"}, g.map(pill))) : null; }));
           if (!games.length) return byShift(ss);
           const ORD = ["Primer","Segundo","Tercer","Cuarto","Quinto","Sexto","Séptimo","Octavo","Noveno","Décimo"], inG = new Set(), bySp = Object.fromEntries(ss.map(s=>[s.pid, s]));   // ya generados: agrupados por partido
-          const gs = [...games].sort((a,b)=>(a.order||0)-(b.order||0)), rest = ss.filter(s=>!gs.some(g=>g.players.includes(s.pid)));
+          const gs = [...games].sort(byTee), rest = ss.filter(s=>!gs.some(g=>g.players.includes(s.pid)));
           return h("div",{class:"stack", style:"gap:6px;margin-top:4px"}, gs.map((g,i)=>h("div",{}, h("div",{class:"row", style:"gap:8px;align-items:center;flex-wrap:wrap"}, h("span",{style:"font-weight:700;font-size:15px"}, (ORD[i] || (i+1) + "º") + " partido"),
                 canWrite && (me || isAdmin()) ? (()=>{ const t = h("input",{type:"text", inputmode:"numeric", maxlength:"5", placeholder:"0930", value: g.teeTime || "", "aria-label":"Hora de salida del " + (ORD[i] || (i+1) + "º").toLowerCase() + " partido", style:"width:80px;padding:4px 8px;min-height:36px;font-size:17px;font-weight:700"});
                   const gid = g.id || Object.keys(S.games).find(k=>S.games[k]===g);
                   t.addEventListener("change", ()=>{ const dg = t.value.replace(/\D/g, ""), hh = dg.length > 2 ? dg.slice(0, dg.length - 2) : dg, mm = dg.length > 2 ? dg.slice(-2) : "00";   // 930, 0930, 9.30 o 9 → 09:30 / 09:00
                     const v = dg ? String(Number(hh)).padStart(2, "0") + ":" + mm : null;
                     if (v && (dg.length > 4 || Number(hh) > 23 || Number(mm) > 59)){ t.value = g.teeTime || ""; return toast("Escribe la hora con números, por ejemplo 0930"); }
-                    t.value = v || ""; write(async ()=>{ await db.doc("games/"+gid).update({teeTime: v}); await reorderByTee(gs.map(x=>[x.id || Object.keys(S.games).find(k=>S.games[k]===x), x === g ? v : x.teeTime, x.order||0])); }, v ? "Salida a las " + v : "Hora de salida quitada"); }); return h("label",{style:"flex-direction:row;align-items:center;gap:6px;font-weight:400"}, h("span",{class:"note"}, "Salida"), t); })()
+                    t.value = v || ""; write(async ()=>{ await db.doc("games/"+gid).update({teeTime: v}); await reorderByTee(d, gs.map(x=>x.id || Object.keys(S.games).find(k=>S.games[k]===x))); }, v ? "Salida a las " + v : "Hora de salida quitada"); }); return h("label",{style:"flex-direction:row;align-items:center;gap:6px;font-weight:400"}, h("span",{class:"note"}, "Salida"), t); })()
                 : g.teeTime ? h("span",{style:"font-weight:700;font-size:15px"}, "· salida " + g.teeTime) : null),
               h("div",{class:"who-row"}, g.players.map(pid=>bySp[pid] ? pill(bySp[pid]) : h("span",{class:"apl"}, S.guests[pid] ? pname(pid) : short(pid)))))),
             rest.length ? h("div",{}, h("div",{style:"font-weight:700;font-size:15px;color:var(--warn)"}, "Sin partido"), byShift(rest)) : null); })(),
@@ -673,10 +673,16 @@ function openNoteBox(date, courseId, after){                                    
         if (await write(()=>db.doc("notes/"+id).set({date, courseId: courseId || null, text, by: myPid() || "admin", at: Date.now()}), "Comentario guardado")){ close(); after && after(); } }}, "Guardar")));
   setTimeout(()=>ta.focus(), 50);
 }
-async function reorderByTee(list){                                                // [id, hora, orden]: el que sale antes es el 1º partido, el siguiente el 2º…
-  const nums = list.map(x=>x[2]).sort((a,b)=>a-b);
-  const srt = [...list].sort((a,b)=> (a[1] ? 0 : 1) - (b[1] ? 0 : 1) || (a[1] && b[1] ? a[1].localeCompare(b[1]) : 0) || a[2]-b[2]);   // sin hora: detrás, en su orden
-  for (let i = 0; i < srt.length; i++) if (srt[i][0] && srt[i][2] !== nums[i]) await db.doc("games/"+srt[i][0]).update({order: nums[i]});
+const byTee = (a, b) => (a.teeTime ? 0 : 1) - (b.teeTime ? 0 : 1) || (a.teeTime && b.teeTime ? a.teeTime.localeCompare(b.teeTime) : 0) || (a.order||0) - (b.order||0);   // por hora de salida; sin hora, detrás y en su orden
+let teeQueue = Promise.resolve();                                                  // de una en una: al poner varias horas seguidas, cada reordenado ve las anteriores
+function reorderByTee(date, ids){ const run = teeQueue.then(()=>doReorder(date, ids)); teeQueue = run.catch(()=>{}); return run; }
+async function doReorder(date, ids){                                               // el que sale antes es el 1º partido, el siguiente el 2º…
+  const {data, error} = await sb.from("docs").select("id,data").eq("col", "games").in("id", ids); if (error) throw new Error(error.message);   // lo guardado de verdad, no lo que había en pantalla
+  const list = data.map(x=>({...x.data, id:x.id})).sort(byTee);
+  const other = new Set(Object.entries(S.games).filter(([id,g])=>g.date === date && !ids.includes(id)).map(([,g])=>g.order||0));   // números de otros partidos del día: no se repiten
+  const nums = [...new Set(list.map(g=>g.order||0))].filter(n=>n > 0 && !other.has(n)); for (let n = 1; nums.length < list.length; n++) if (!nums.includes(n) && !other.has(n)) nums.push(n);
+  nums.sort((a,b)=>a-b);
+  for (let i = 0; i < list.length; i++) if (list[i].order !== nums[i]) await db.doc("games/"+list[i].id).update({order: nums[i]});
 }
 function pickDayCourse(d, ss, from){                                              // poner o cambiar el campo de los apuntados de un día
   const {close, show} = modal("dcourse");
@@ -1189,7 +1195,7 @@ function viewPartida(){
   if (openGame && S.games[openGame] && canSee(S.games[openGame])) return scorecard({id:openGame, ...S.games[openGame]});
   openGame = null;
   const open = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g => g.date === today && canSee(g))   // solo los de hoy
-    .sort((a,b)=> (b.players.includes(me)?1:0)-(a.players.includes(me)?1:0) || b.date.localeCompare(a.date) || a.order-b.order);
+    .sort((a,b)=> (b.players.includes(me)?1:0)-(a.players.includes(me)?1:0) || b.date.localeCompare(a.date) || byTee(a, b));
   const live = h("div",{class:"stack"}, h("button",{class:"btn", type:"button", onclick:()=>{ location.hash = "#dias"; }}, "Apuntarme otro día"), liveBox(), cardBox());   // abajo: apuntarse, partido en directo y tarjeta suelta
   if (!open.length) return card("Partidos de hoy", null, h("p",{class:"empty"}, "Hoy no hay partidos. El día del partido, cualquier jugador apuntado puede generarlos desde Apuntarse, o crear aquí un partido en directo."), live);
   return card("Partidos de hoy", "Toca un partido para meter los resultados hoyo a hoyo.",
@@ -2128,7 +2134,7 @@ function gamesPdf(d, ck, games){                                                
   const T = (x, y, t, o = {}) => (o.c || "0 0 0") + " rg BT /" + (o.b === 0 ? "F1" : "F2") + " " + (o.s || 18) + " Tf " + x.toFixed(1) + " " + y.toFixed(1) + " Td (" + enc(t) + ") Tj ET\n";
   const L = (y, g = "0.75") => g + " G 0.6 w " + M + " " + y + " m " + (W - M) + " " + y + " l S\n";
   const ORD = ["Primer","Segundo","Tercer","Cuarto","Quinto","Sexto","Séptimo","Octavo","Noveno","Décimo"];
-  const gs = [...games].sort((a,b)=>(a.order||0)-(b.order||0)), c = S.courses[ck || gs[0]?.courseId];
+  const gs = [...games].sort(byTee), c = S.courses[ck || gs[0]?.courseId];
   const pages = []; let ops = "", y = 0;
   const top = () => { if (ops) pages.push(ops); y = H - M - 10;
     ops = T(M, y, "LPH Golf · Partidos", {s:26}); y -= 28;
@@ -2958,7 +2964,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; });
   render();
 }
-const APP_VER = "v20261222194000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261222195500";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart")) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
