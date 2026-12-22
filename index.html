@@ -311,7 +311,7 @@ const MAX_ADMINS = 8;
 const loaded = new Set(); const NEED = ["players","courses","games","signups","links","seasons","config"];
 let authMode = null, authEmail = "", authMsg = "", booted = false;
 let db = null, user = null, uid = null, isOwner = false, canWrite = true, offline = false;
-let rankTab = "dia", openGame = null, curHole = {}, profilePid = null, h2hRival = null, h2hScope = "season", stbHistOpen = false, whsOpen = false, histOpen = false, holeAvgOpen = false, holeAvgCourse = null, parAvgOpen = false, signupFor = null, rankSeason = null;
+let rankTab = "dia", openGame = null, curHole = {}, curStart = {}, profilePid = null, h2hRival = null, h2hScope = "season", stbHistOpen = false, whsOpen = false, histOpen = false, holeAvgOpen = false, holeAvgCourse = null, parAvgOpen = false, signupFor = null, rankSeason = null;
 const $view = document.getElementById("view");
 const ymd = d => d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
 let fakeDay = null; try { fakeDay = sessionStorage.getItem("lph-day"); } catch {}   // fecha que el administrador elige como "hoy" (solo en su app)
@@ -1319,7 +1319,7 @@ function startPatch(g, v){                                                      
 async function setStart(g, v){
   const old = S.games[g.id] || g, patch = startPatch(old, v), prev = {startHole: old.startHole ?? null, ...(patch.noPress ? {noPress: old.noPress} : {}), ...(patch.dblStop ? {dblStop: old.dblStop} : {})};
   S.games[g.id] = deepMerge(structuredClone(old), patch);
-  if (!started(old)) curHole[g.id] = v - 1;                                          // sin golpes: a ese hoyo; empezado: se queda en el que estás
+  curStart[g.id] = v; if (!started(old)) curHole[g.id] = v - 1;                                          // sin golpes: a ese hoyo; empezado: se queda en el que estás
   render(); if (!await write(()=>db.doc("games/"+g.id).update(patch), "Salida por el hoyo " + v)){ S.games[g.id] = {...S.games[g.id], ...prev}; render(); }   // si no se guarda, vuelve como estaba
 }
 function startPick(g, done){                                                         // botones para elegir el hoyo de salida
@@ -1446,6 +1446,7 @@ function scorecard(g){
   const editable = g.status !== "validated" && canWrite && (g.players.includes(me) || isAdmin());
   const calc = gameCalc(g, c), sb = seeBets(g);
   const ord = holeOrder(g);                                                        // orden de juego (se puede salir por otro hoyo que el 1)
+  if (curStart[g.id] !== startOf(g)){ curStart[g.id] = startOf(g); delete curHole[g.id]; }   // otro jugador ha puesto o cambiado la salida: este móvil también va al hoyo que toca
   if (curHole[g.id] == null){ let f = ord[17]; for (const i of ord) if (g.players.some(p=>needHole(g, p, i))){ f = i; break; } curHole[g.id] = f; }
   const hole = curHole[g.id], hpos = ord.indexOf(hole);
   const out = [h("div",{class:"row"}, h("button",{class:"btn ghost small", type:"button", onclick:()=>{ openGame = null; render(); }}, "← Partidos"), statusChip(g))];
@@ -2911,7 +2912,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; });
   render();
 }
-const APP_VER = "v20261222183000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261222184000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz")) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
