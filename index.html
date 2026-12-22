@@ -88,6 +88,8 @@ input[type=number]{width:84px;font-variant-numeric:tabular-nums}
 .count.on b{color:var(--accent)}
 .notice{border-radius:10px;padding:10px 12px;background:var(--warn-bg);color:var(--fg);font-size:14px;border:1px solid color-mix(in srgb,var(--warn) 40%,transparent)}
 .notice strong{color:var(--warn)}
+.dia th,.dia td{padding-left:4px;padding-right:4px}
+.dia td{white-space:normal}
 .holes{display:grid;grid-template-columns:repeat(9,1fr);gap:4px}
 .holes button{font:inherit;font-family:var(--display);font-weight:700;font-size:16px;border:1px solid var(--line);background:var(--card);color:var(--fg);border-radius:6px;padding:6px 0;cursor:pointer;min-width:0}
 .holes button.done{background:var(--soft);color:var(--muted)}
@@ -215,6 +217,9 @@ function matchStrokes(game){                                                    
 }
 const startOf = g => { const v = Number(g?.startHole); return Number.isInteger(v) && v >= 1 && v <= 18 ? v : 1; };   // hoyo de salida
 const holeOrder = g => { const s0 = startOf(g) - 1; return [...Array(18).keys()].map(k=>(s0 + k) % 18); };   // índices de hoyo en el orden en que se juegan
+const lastHole = (g, p) => { const k = holeOrder(g).filter(i=>g.scores?.[p]?.[i+1] != null).pop(); return k == null ? null : k + 1; };   // último hoyo jugado, en el orden de juego
+const holesTxt = r => { if (retOf(r.g, r.p)) return "Ret."; if (r.holes === 18) return "F"; if (!r.holes) return "";   // clasificación del día: hoyos jugados y, si no se sale por el 1, el último hoyo entre paréntesis
+  const l = startOf(r.g) !== 1 ? lastHole(r.g, r.p) : null; return r.holes + (l ? " (" + l + ")" : ""); };
 const retOf = (g, p) => g?.retired?.[p] || null;                                   // retirado a mitad: {from: primer hoyo que ya no juega, solo: su compañero sigue solo en el dobles}
 const retAt = (g, p, i) => { const r = retOf(g, p); if (!r) return false; const o = holeOrder(g); return o.indexOf(i) >= o.indexOf(r.from - 1); };
 const needHole = (g, p, i) => stbFin(g, p) == null && g.scores?.[p]?.[i+1] == null && !retAt(g, p, i);   // le falta meter ese hoyo
@@ -1888,13 +1893,13 @@ function viewRanking(dv){
       .sort((a,b)=> (b.holes?1:0)-(a.holes?1:0) || (retOf(a.g,a.p)?1:0)-(retOf(b.g,b.p)?1:0) || a.rel-b.rel || b.pts-a.pts || (a.g.hcp[a.p]-b.g.hcp[b.p]) || (rnd(a.p)-rnd(b.p)));
     const diff = r => { if (!r.holes) return "sin empezar"; const d = r.rel; return d === 0 ? "0" : (d > 0 ? "+" + d : "−" + Math.abs(d)); };
     let pos = 0, prev = null;
-    out.push(card("Clasificación del día", fmtDay(today) + ". Ordenado por cómo va cada uno contra el campo, entre paréntesis: negativo si va mejor que su handicap (más de 2 puntos por hoyo) y positivo si va peor. También salen los puntos Stableford y el hoyo por el que va.",
+    out.push(card("Clasificación del día", fmtDay(today) + ". Ordenado por cómo va cada uno contra el campo, entre paréntesis: negativo si va mejor que su handicap (más de 2 puntos por hoyo) y positivo si va peor. También salen los puntos Stableford y los hoyos jugados (F: los 18). Si el partido no sale por el 1, entre paréntesis va el último hoyo jugado.",
       rows.length ? h("button",{class:"btn", type:"button", style:"margin-bottom:10px", onclick:()=>dayPdf(today, rows, diff)}, "Generar PDF") : null,
-      rows.length ? h("div",{class:"tbl"}, h("table",{}, h("thead",{}, h("tr",{}, h("th",{},"#"), h("th",{class:"name"},"Jugador"), h("th",{},"Puntos"), h("th",{},"Hoyo"))),
+      rows.length ? h("div",{class:"tbl"}, h("table",{class:"dia"}, h("thead",{}, h("tr",{}, h("th",{},"#"), h("th",{class:"name"},"Jugador"), h("th",{},"Puntos"), h("th",{},"Hoyos"))),
         h("tbody",{}, rows.map((r,i)=>{ if (r.rel !== prev){ pos = i+1; prev = r.rel; }
           return h("tr",{class:(pos===1?"top ":"")+(r.p===me?"me":"")}, h("td",{class:"pos"}, h("span",{}, pos)), h("td",{class:"name"}, pname(r.p), h("div",{class:"note"}, "Partido " + r.g.order)),
             h("td",{}, h("span",{class:"big"}, r.pts), " ", h("span",{class: r.rel<0?"pos-up":r.rel>0?"pos-dn":""}, "(" + diff(r) + ")")),
-            h("td",{class:"big"}, retOf(r.g, r.p) ? "Ret." : r.holes === 18 ? "F" : r.holes || "–")); }))))
+            h("td",{class:"big", style:"white-space:nowrap"}, holesTxt(r) || "–")); }))))
       : h("p",{class:"empty"}, "Hoy no hay partidos. Cuando se generen, aquí verás cómo va cada jugador en directo.")));
   }
   if (rankTab === "stb"){
@@ -1985,7 +1990,7 @@ function dayPdf(d, rows, diff){                                                 
   let pos = 0, prev = null;
   rows.forEach((r, i) => { if (r.rel !== prev){ pos = i + 1; prev = r.rel; } if (y < M + 20) top();
     const dv = diff(r), col = !r.holes ? "0.45 0.45 0.45" : r.rel < 0 ? "0.1 0.55 0.2" : r.rel > 0 ? "0.85 0.1 0.1" : "0 0 0";
-    ops += T(X[0], y, pos, {s:18}) + T(X[1], y, pname(r.p).slice(0, 24), {s:18}) + T(X[2], y, r.pts, {s:20}) + T(X[3], y, r.holes ? dv : "-", {s:18, c:col}) + T(X[4], y, retOf(r.g, r.p) ? "Ret." : r.holes === 18 ? "F" : r.holes || "-", {s:18});
+    ops += T(X[0], y, pos, {s:18}) + T(X[1], y, pname(r.p).slice(0, 24), {s:18}) + T(X[2], y, r.pts, {s:20}) + T(X[3], y, r.holes ? dv : "-", {s:18, c:col}) + T(X[4], y, holesTxt(r) || "-", {s:18});
     ops += L(y - 10); y -= RH; });
   pages.push(ops);
   savePdf(pdfBytes(pages, W, H), "clasificacion-LPH-" + d + ".pdf");
@@ -2885,7 +2890,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; });
   render();
 }
-const APP_VER = "v20261222132500";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261222140000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz")) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
