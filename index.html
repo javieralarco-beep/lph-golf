@@ -1463,7 +1463,7 @@ function scorecard(g){
   const TT = teamsOf(g), mine = g.players.includes(me);
   const order = TT ? (mine ? [...byH(TT.find(t=>!t.includes(me))), ...TT.find(t=>t.includes(me)).filter(p=>p!==me), me] : [...byH(TT[0]), ...byH(TT[1])])
                    : (mine ? [...byH(g.players.filter(p=>p!==me)), me] : byH(g.players));   // rivales primero; el de la app, el último
-  const upTo = ord.slice(0, hpos + 1), cH = (()=>{ const sc = {}; for (const p of g.players){ sc[p] = {}; for (const i of upTo){ const v = g.scores?.[p]?.[i+1]; if (v != null) sc[p][i+1] = v; } }   // cómo iba todo al acabar el hoyo que se ve
+  const over = g.status !== "playing", upTo = over ? ord : ord.slice(0, hpos + 1), cH = (()=>{ const sc = {}; for (const p of g.players){ sc[p] = {}; for (const i of upTo){ const v = g.scores?.[p]?.[i+1]; if (v != null) sc[p][i+1] = v; } }   // en juego, cómo iba todo al acabar el hoyo que se ve; terminado, siempre el resultado final
     return gameCalc({...g, scores: sc}, c); })();
   const rows = order.map(p=>{
     const v = g.scores?.[p]?.[hole+1];
@@ -1550,6 +1550,7 @@ function scorecard(g){
       const sel = h("select",{id:"start-"+g.id, style:"max-width:110px"}, [...Array(18).keys()].map(i=>h("option",{value:i+1, selected: i+1 === startOf(g)}, "Hoyo " + (i+1))));
       sel.addEventListener("change", ()=>{ const v = Number(sel.value); curHole[g.id] = v - 1; S.games[g.id] = {...S.games[g.id], startHole:v}; write(()=>db.doc("games/"+g.id).update({startHole:v}), "Salida por el hoyo " + v); render(); });
       return h("label",{for:"start-"+g.id, style:"flex-direction:row;align-items:center;gap:8px;margin:0 0 8px"}, h("span",{class:"note"}, "Salida por el"), sel); })() : null,
+    over ? h("p",{class:"note", style:"margin:0 0 6px;font-weight:700"}, "Partido terminado: puntos y match play son el resultado final. Los golpes son los del hoyo " + (hole+1) + ".") : null,
     h("div",{}, rows),
     h("div",{class:"row", style:"justify-content:space-between;margin-top:10px"},
       h("button",{class:"btn ghost", type:"button", disabled: hpos===0, onclick:()=>{ curHole[g.id] = ord[hpos-1]; render(); }}, "← Anterior"),
@@ -1621,7 +1622,7 @@ function scorecard(g){
     calc.doubles ? [h("h3",{style:"margin-top:12px"},"Dobles mejor bola"), matchLine(calc.doubles.T1.map(short).join(" y "), calc.doubles.T2.map(short).join(" y "), calc.doubles, [dblCtl(g, calc.doubles, editable), !sb ? null : priceCtl(g, calc.doubles, editable, calc.doubles.T1.map(short).join(" y "), calc.doubles.T2.map(short).join(" y "))])] : null,
     null) : null;
   if (mpCard) out.splice(afterEntry, 0, mpCard);                                   // orden: meter resultados, match play, tarjeta, minipool, resumen, cuentas
-  if (g.players.length === 3 && g.sixPts && courseReady(c)){ const R = sixPts(g, c, upTo), ps = [...g.players].sort((a,b)=>R.tot[b]-R.tot[a]);   // juego de 6 puntos, hasta el hoyo que se ve
+  if (g.players.length === 3 && g.sixPts && courseReady(c)){ const R = sixPts(g, c, upTo), ps = [...g.players].sort((a,b)=>R.tot[b]-R.tot[a]);   // juego de 6 puntos, hasta el hoyo que se ve (terminado: el final)
     out.push(card("Sindicato", "Sin dinero. Se reparten 6 puntos por hoyo con el neto: 4 al mejor, 2 al segundo y 0 al tercero (empate en cabeza 3 y 3, empate detrás 1 y 1, los tres iguales nada). Después se resta a todos el menor, así siempre hay uno a 0.",
       h("div",{class:"stack", style:"gap:0"}, ps.map(p=>h("div",{style:"display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--line)"}, h("b",{style:"font-size:26px"}, pname(p)), h("b",{style:"font-size:44px;line-height:1"}, String(R.tot[p]))))),
       R.rows.length ? h("div",{class:"tbl", style:"margin-top:10px"}, h("table",{class:"stbh"}, h("thead",{}, h("tr",{}, h("th",{}, "Hoyo"), g.players.map(p=>h("th",{}, short(p))))),
@@ -2885,7 +2886,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; });
   render();
 }
-const APP_VER = "v20261222052000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261222132000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz")) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
