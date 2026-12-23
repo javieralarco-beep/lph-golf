@@ -173,8 +173,10 @@ select.sel-green{background:var(--accent);color:#fff;border-color:var(--accent);
 .gps-n{height:48px;border-radius:50%;border:2px solid var(--line);background:var(--card);color:var(--fg);font-size:26px;font-weight:700;line-height:1;cursor:pointer}
 .gps-m.big{flex:none;cursor:auto}.gps-m.big b{font-size:36px}.gps-m.big .c b{font-size:54px}
 .gps-f{margin:0;font-size:13px;text-align:center;color:var(--muted)}
-.gps-map{flex:1;min-height:160px;position:relative;border-radius:12px;overflow:hidden;background:#26352a}.gps-map svg{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:manipulation}
+.gps-map{flex:1;min-height:160px;position:relative;border-radius:12px;overflow:hidden;background:#26352a}.gps-map svg{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}
 .gps-cr{position:absolute;left:8px;bottom:5px;font-size:10px;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000;pointer-events:none}
+.gps-p{flex:none;min-height:56px;display:grid;grid-template-columns:1fr 1fr;gap:6px;text-align:center}.gps-p p{grid-column:1/-1;margin:0;align-self:center;font-size:14px;font-weight:600;color:var(--muted)}
+.gps-p div{background:var(--card);border:2px solid #f47230;border-radius:12px;padding:4px 6px}.gps-p small{display:block;font-size:13px;font-weight:600;line-height:1.2;color:var(--muted)}.gps-p b{display:block;font-family:var(--display);font-size:28px;line-height:1;font-variant-numeric:tabular-nums}
 .gps-b{flex-wrap:nowrap}.gps-b .btn{flex:1;padding-inline:8px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 .last10{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:6px}.last10 span{display:flex;align-items:center;justify-content:center;min-height:44px;border:1px solid var(--line);border-radius:10px;font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--muted)}.last10 span.used{color:#d0302f;border-color:#d0302f;background:color-mix(in srgb,#d0302f 8%,transparent)}
@@ -1382,7 +1384,7 @@ function poolNews(dv){                                                          
           h("b",{}, pname(id)), (b < a ? " baja " : " sube ") + pts(Math.abs(b - a)) + " (" + fmtH(a) + " → " + fmtH(b) + ")"))) : "no hay cambios de handicap.",
         (l => l.length ? h("div",{style:"margin-top:8px"}, h("b",{}, "Líderes" + leaderSeason(dv, L) + ":"), h("ul",{style:"margin:6px 0 0;padding-left:20px"}, l)) : null)(leaderNews(dv, L)));
 }
-const partidaNews = dv => [weekendNag(), avisoCard(), analysisNag(dv), poolNews(dv)];              // todos los avisos, debajo de los partidos; el de la pool, siempre el último
+const partidaNews = dv => [weekendNag(), avisoCard(), avisoCard("apuntados", "lph-apuntados-visto"), analysisNag(dv), poolNews(dv)];              // todos los avisos, debajo de los partidos; el de la pool, siempre el último
 function viewPartida(dv){
   const me = myPid(), today = todayStr();
   if (openGame && S.games[openGame] && canSee(S.games[openGame])) return scorecard({id:openGame, ...S.games[openGame]});
@@ -1697,19 +1699,19 @@ function openGps(cid, n0){                                                      
   gps.view?.close();
   let n = n0, near = false, mark = null, H, shown = "";
   const c = S.courses[cid], svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("role", "img"); svg.setAttribute("aria-label", "Foto aérea del hoyo");
-  const name = h("b",{}), meta = h("small",{}), trio = h("div",{class:"gps-m big"}), from = h("p",{class:"gps-f"}), warn = h("p",{class:"gps-w"});
+  const name = h("b",{}), meta = h("small",{}), trio = h("div",{class:"gps-m big"}), from = h("p",{class:"gps-f"}), warn = h("p",{class:"gps-w"}), mid = h("div",{class:"gps-p", "aria-live":"polite"});
   const btn = (l, fn, cls, lab) => h("button",{type:"button", class:cls, "aria-label":lab, onclick:fn}, l);
-  const zoom = btn("Ver green", ()=>{ near = !near; draw(); }, "btn ghost"), back = btn("", ()=>{ mark = null; draw(); }, "btn");
+  const zoom = btn("Ver green", ()=>{ near = !near; draw(); }, "btn ghost"), back = btn("Quitar punto", ()=>{ mark = null; draw(); }, "btn ghost");
   const go = k => { n = (n - 1 + k + 18) % 18 + 1; near = false; mark = null; draw(); };
   const map = h("div",{class:"gps-map"}, svg, h("div",{class:"gps-cr"}, "PNOA CC-BY 4.0 scne.es · © OpenStreetMap contributors"));
   const wrap = h("div",{id:"gpsv", role:"dialog", "aria-label":"Metros al green"},
     h("div",{class:"gps-h"}, btn("‹", ()=>go(-1), "gps-n", "Hoyo anterior"), h("div",{}, name, meta), btn("›", ()=>go(1), "gps-n", "Hoyo siguiente")),
-    trio, from, warn, map, h("div",{class:"row gps-b"}, zoom, back, btn("Cerrar", ()=>close(), "btn")));
+    trio, from, warn, map, mid, h("div",{class:"row gps-b"}, zoom, back, btn("Cerrar", ()=>close(), "btn")));
   const close = () => { ro.disconnect(); removeEventListener("keydown", esc); wrap.remove(); gps.view = null; gpsSync(); };
   const esc = e => { if (e.key === "Escape") close(); };
   function draw(){
     H = GEO[cid][n-1];
-    const st = gps.on ? gpsState(H) : {msg:"GPS desactivado"}, pos = mark || st.pos || H.path[0], d = gpsDist(H, pos), g = H.path[H.path.length-1], [x,y,w,ht] = H.box;
+    const st = gps.on ? gpsState(H) : {msg:"GPS desactivado"}, pos = st.pos || H.path[0], d = gpsDist(H, pos), g = H.path[H.path.length-1], [x,y,w,ht] = H.box;
     const r = svg.getBoundingClientRect(), A = (r.width / r.height) || .8, f = cid + "-" + n;
     let v; if (near) v = [g[0] - 95*A/2, -g[1] - 47.5, 95*A, 95]; else { const vw = Math.min(w, ht*A); v = [x + (w-vw)/2, -(y+ht), vw, ht];
       if (pos[1] < y || pos[1] > y+ht || pos[0] < v[0] || pos[0] > v[0]+vw){ const m = 25, x0 = Math.min(v[0], pos[0]-m), x1 = Math.max(v[0]+vw, pos[0]+m), y0 = Math.min(y, pos[1]-m), y1 = Math.max(y+ht, pos[1]+m); v = [x0, -y1, x1-x0, y1-y0]; } }   // fuera de la foto: se aleja para que se te vea
@@ -1717,16 +1719,26 @@ function openGps(cid, n0){                                                      
     if (shown !== f){ shown = f; svg.innerHTML = `<image href="gps/${f}.jpg" x="${x}" y="${-(y+ht)}" width="${w}" height="${ht}" preserveAspectRatio="none"/><image href="gps/${f}g.jpg" x="${g[0]-55}" y="${-g[1]-55}" width="110" height="110"/><g></g>`; }
     const px = Math.max(v[2]/r.width, v[3]/r.height) || 1, at = t => [pos[0]+d.u[0]*t, pos[1]+d.u[1]*t];
     const dot = (q, R, col) => `<circle cx="${q[0]}" cy="${-q[1]}" r="${R*px}" fill="${col}" stroke="#fff" stroke-width="${2*px}"/>`;
-    svg.lastChild.innerHTML = `<polygon points="${H.green.map(q=>q[0]+","+-q[1]).join(" ")}" fill="#fff3" stroke="#fff" stroke-width="${2*px}"/><line x1="${pos[0]}" y1="${-pos[1]}" x2="${g[0]}" y2="${-g[1]}" stroke="#f2c230" stroke-width="${2.5*px}"/>`
+    const line = (p, q, col, wd, ex = "") => `<line x1="${p[0]}" y1="${-p[1]}" x2="${q[0]}" y2="${-q[1]}" stroke="${col}" stroke-width="${wd*px}" ${ex}/>`;
+    const to = mark && Math.round(Math.hypot(mark[0]-pos[0], mark[1]-pos[1])), left = mark && Math.round(gpsDist(H, mark).mid);   // punto intermedio: tu posición no se mueve
+    const tag = (p, q, m) => { const W = 58*px, T = 26*px, cx = (p[0]+q[0])/2, cy = -(p[1]+q[1])/2, fit = (a, lo, hi) => Math.max(lo, Math.min(hi, a));   // metros junto a cada tramo, siempre dentro de la foto
+      const X = fit(cx + (cx > v[0]+v[2]/2 ? -44 : 44)*px, v[0]+W/2+4*px, v[0]+v[2]-W/2-4*px), Y = fit(cy, v[1]+T, v[1]+v[3]-36*px);
+      return `<rect x="${X-W/2}" y="${Y-T/2}" width="${W}" height="${T}" rx="${7*px}" fill="#fff" stroke="#f47230" stroke-width="${2*px}"/><text x="${X}" y="${Y+6.5*px}" text-anchor="middle" style="font-family:var(--display);font-weight:700;font-size:${19*px}px" fill="#16221a">${m} m</text>`; };
+    svg.lastChild.innerHTML = `<polygon points="${H.green.map(q=>q[0]+","+-q[1]).join(" ")}" fill="#fff3" stroke="#fff" stroke-width="${2*px}"/>` + line(pos, g, "#f2c230", 2.5, mark ? `stroke-dasharray="${5*px} ${5*px}" opacity=".7"` : "")
+      + (mark ? line(pos, mark, "#f47230", 3) + line(mark, g, "#f47230", 3) : "")
       + (near && !d.on ? dot(at(d.front), 6, "#1d7a44") + dot(at(d.back), 6, "#b42318") : "") + dot(g, near ? 7 : 4, "#f2c230")
-      + (st.pos ? `<circle cx="${st.pos[0]}" cy="${-st.pos[1]}" r="${Math.max(gps.pos.acc || 0, 14*px)}" fill="#257de044"/>` + dot(st.pos, 8, "#257de0") : "") + (mark || !st.pos ? dot(pos, 7, "#f47230") : "");
+      + (st.pos ? `<circle cx="${st.pos[0]}" cy="${-st.pos[1]}" r="${Math.max(gps.pos.acc || 0, 14*px)}" fill="#257de044"/>` + dot(st.pos, 8, "#257de0") : "") + (st.pos ? "" : dot(pos, 7, "#f47230"))
+      + (mark ? `<circle cx="${mark[0]}" cy="${-mark[1]}" r="${13*px}" fill="none" stroke="#fff" stroke-width="${2.5*px}"/>` + dot(mark, 5, "#f47230") + tag(pos, mark, to) + tag(mark, g, left) : "");
     name.textContent = "Hoyo " + n; meta.textContent = c.name + " · Par " + c.par[n-1];
     trio.replaceChildren(...gpsTrio(d));
-    from.textContent = mark ? "Metros desde el punto que has tocado" : st.pos ? "Metros desde tu posición (error de unos " + Math.max(1, Math.round(gps.pos.acc)) + " m)" : st.msg + ". Metros desde el tee";
+    from.textContent = st.pos ? "Metros desde tu posición (error de unos " + Math.max(1, Math.round(gps.pos.acc)) + " m)" : st.msg + ". Metros desde el tee";
     warn.textContent = GEO_MOVED[cid]?.[n] || ""; warn.hidden = !warn.textContent;
-    zoom.textContent = near ? "Ver hoyo" : "Ver green"; back.textContent = st.pos ? "Mi posición" : "Desde el tee"; back.hidden = !mark;
+    zoom.textContent = near ? "Ver hoyo" : "Ver green"; back.hidden = !mark;
+    mid.replaceChildren(...(mark ? [[st.pos ? "De ti al punto" : "Del tee al punto", to], ["Del punto al centro", left]].map(([l, m])=>h("div",{}, h("small",{}, l), h("b",{}, m))) : [h("p",{}, "Toca la foto para medir a un punto, por ejemplo un búnker")]));
   }
-  svg.addEventListener("click", e=>{ const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()); mark = [p.x, -p.y]; draw(); });
+  const pick = e => { const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()); mark = [p.x, -p.y]; draw(); };   // tocar o arrastrar pone el punto intermedio
+  svg.addEventListener("pointerdown", e=>{ if (!e.isPrimary) return; try { svg.setPointerCapture(e.pointerId); } catch {} pick(e); });
+  svg.addEventListener("pointermove", e=>{ if (e.isPrimary && svg.hasPointerCapture(e.pointerId)) pick(e); });
   document.body.append(wrap); addEventListener("keydown", esc);
   const ro = new ResizeObserver(()=>draw()); ro.observe(svg);
   gps.view = {draw, close}; draw(); gpsSync();
@@ -2503,7 +2515,6 @@ function viewPerfil(dv){
   if (canBeAdmin()) out.push(card("Administrador", adminOn ? "Estás actuando como administrador: ves la pestaña Admin y puedes hacer los cambios de administrador." : (isOwner ? "Eres el administrador principal." : "Eres administrador.") + " Para hacer cambios de administrador, pulsa el botón.",
     h("button",{class:"btn" + (adminOn ? " ghost" : ""), type:"button", "aria-pressed": adminOn ? "true" : "false", onclick:()=>setAdminOn(!adminOn)}, adminOn ? "Dejar de actuar como administrador" : "Actuar como administrador")));
   if (uid && !me) out.push(card("Cuenta sin asignar", "Tu cuenta (" + authEmail + ") todavía no está asignada a ningún jugador. Pide al administrador que la asigne en Admin → Acceso a la app."));
-  if (me && S.config?.pushOn) out.push(pushCard());
   const pid = profilePid && S.players[profilePid] ? profilePid : (me || activeIds()[0]);
   const seeMoney = pid === me || isAdmin();                                          // las cuentas solo las ve el propio jugador y el administrador
   if (!pid) return out;
@@ -2693,7 +2704,7 @@ function viewAdmin(){
   const out = [];
   if (isOwner) out.push(adminsCard());
   else out.push(card("Administradores", "Eres administrador porque te lo ha cedido el administrador principal. Puedes hacer todo menos nombrar o quitar administradores."));
-  out.push(pushAdminCard());
+  out.push(avisosAdminCard());
   if (isOwner) out.push(card("Créditos de Netlify", "Netlify no deja leer los créditos desde fuera: solo se ven en su web. Cada publicación de la app gasta unos 15 créditos; el plan gratis trae 300 al mes.",
     h("a",{class:"btn", href:"https://app.netlify.com/teams/javier-alarco/billing/usage", target:"_blank", rel:"noopener"}, "Ver créditos en Netlify")));
   out.push(accountsCard());
@@ -2943,7 +2954,6 @@ function render(){
   if (!NEED.some(n=>!loaded.has(n))) autoLink();
   if (NEED.some(n=>!loaded.has(n))){ renderTabs(k); $view.replaceChildren(h("section",{class:"card"}, h("p",{class:"empty"},"Cargando datos del grupo…"))); return; }
   if (!Object.keys(S.players).length){ renderTabs(k); $view.replaceChildren(card("Sin jugadores todavía", "La lista de jugadores aún no se ha cargado.")); return; }
-  pushAutoOffer();
   const focus = document.activeElement?.id;
   lastDv = derive(); renderTabs(k); try { checkShots(); } catch {}
   const fakeBar = todayStr() !== realToday() ? h("div",{class:"notice", role:"status", style:"display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px"},
@@ -3053,74 +3063,21 @@ function authScreen(){
       h("p",{class:"note", style:"margin:4px 0 0;font-size:15px"}, "Si has olvidado la contraseña, contacta con el administrador.")));
 }
 
-// ---------- Avisos en el móvil (web push) ----------
-const VAPID_PUBLIC = "BFWm_JSqzl4uvzwZll64_YnJkVioqz_7q8E04lTP5meQJ-Vk9bRwetqNyRj7PoJJ5mXdtv7PVsz-yagoa-JAHak";
-let pushState = {checked:false, on:false, busy:false};
-const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
-const isStandalone = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
-const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent);
-function b64uToBytes(b){ const s = atob(b.replace(/-/g,"+").replace(/_/g,"/") + "===".slice((b.length + 3) % 4)); return Uint8Array.from(s, c=>c.charCodeAt(0)); }
-async function swReg(){ return navigator.serviceWorker.register("/sw.js"); }
-if ("serviceWorker" in navigator){ navigator.serviceWorker.addEventListener("message", e=>{ if (e.data?.goto){ openGame = null; location.hash = e.data.goto; } });   // al tocar un aviso, ir a su pestaña
-  navigator.serviceWorker.getRegistration("/").then(r=>{ if (r) r.update().catch(()=>{}); }).catch(()=>{}); }
-async function pushCheck(){ if (pushState.checked || !pushSupported()) return; pushState.checked = true;
-  try { const r = await navigator.serviceWorker.getRegistration("/"); const sub = r && await r.pushManager.getSubscription(); pushState.on = !!sub && Notification.permission === "granted"; } catch {} render(); }
-async function pushEnable(quiet){
-  pushState.busy = true; if (!quiet) render();
-  try {
-    const perm = await Notification.requestPermission();
-    if (perm !== "granted"){ toast("No has dado permiso para los avisos. Puedes darlo en los ajustes del móvil."); return; }
-    const r = await swReg(); await navigator.serviceWorker.ready;
-    const sub = await r.pushManager.subscribe({userVisibleOnly:true, applicationServerKey: b64uToBytes(VAPID_PUBLIC)});
-    const j = sub.toJSON(); const {error} = await sb.from("push_subs").upsert({endpoint: j.endpoint, sub: j, user_id: uid, at: new Date().toISOString()});
-    if (error) throw error;
-    pushState.on = true; try { localStorage.removeItem("lph-push-off"); } catch {} if (!quiet) toast("Avisos activados");
-  } catch(e){ toast("No se pudieron activar los avisos" + (e?.message ? ": " + e.message : "")); }
-  finally { pushState.busy = false; render(); }
-}
-async function pushDisable(){
-  pushState.busy = true; render();
-  try { const r = await navigator.serviceWorker.getRegistration("/"); const sub = r && await r.pushManager.getSubscription();
-    if (sub){ await sb.from("push_subs").delete().eq("endpoint", sub.endpoint); await sub.unsubscribe(); }
-    pushState.on = false; try { localStorage.setItem("lph-push-off", "1"); } catch {} toast("Avisos desactivados");
-  } catch(e){ toast("No se pudieron desactivar los avisos"); }
-  finally { pushState.busy = false; render(); }
-}
-let pushOffered = false;                                                            // avisos activados por defecto: al entrar se piden (el permiso lo acepta cada uno)
-function pushAutoOffer(){
-  if (pushOffered || !myPid() || !S.config?.pushOn || !pushSupported() || (isIOS() && !isStandalone())) return;
-  let off = false, asked = false; try { off = localStorage.getItem("lph-push-off") === "1"; asked = localStorage.getItem("lph-push-asked") === "1"; } catch {}
-  if (off || Notification.permission === "denied") return;
-  pushOffered = true;
-  if (Notification.permission === "granted"){ navigator.serviceWorker.getRegistration("/").then(async r=>{ const sub = r && await r.pushManager.getSubscription(); if (!sub) pushEnable(true); else { pushState.on = true; pushState.checked = true; } }).catch(()=>{}); return; }
-  if (asked) return;                                                                 // la ventana sale una sola vez
-  setTimeout(()=>{ if (document.getElementById("kpad") || document.getElementById("wiz")) return; try { localStorage.setItem("lph-push-asked", "1"); } catch {} const {close, show} = modal("pushask");
-    show(h("h3",{style:"margin:0 0 8px"}, "Avisos de LPH Golf"), h("p",{style:"margin:0 0 14px"}, "Para recibir los avisos de la peña (por ejemplo, los apuntados de la semana), pulsa «Activar» y acepta el permiso. Si ahora no, puedes activarlos o quitarlos cuando quieras en tu Perfil."),
-      h("div",{class:"row"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:close}, "Ahora no"), h("button",{class:"btn", type:"button", style:"flex:1", onclick:()=>{ close(); pushEnable(); }}, "Activar"))); }, 1500);
-}
-function pushCard(){
-  pushCheck();
-  if (!pushSupported() || (isIOS() && !isStandalone())) return card("Avisos en el móvil", isIOS()
-    ? "Para recibir avisos en el iPhone, primero añade la app a la pantalla de inicio: en Safari toca Compartir y luego «Añadir a pantalla de inicio». Abre la app desde ese icono y vuelve aquí."
-    : "Este navegador no permite avisos. Prueba con Chrome o añade la app a la pantalla de inicio.");
-  return card("Avisos en el móvil", pushState.on ? "Tienes los avisos activados: te llegarán aunque no tengas la app abierta." : "Actívalos para recibir los avisos del administrador aunque no tengas la app abierta.",
-    h("button",{class:"btn" + (pushState.on ? " ghost" : ""), type:"button", disabled: pushState.busy, onclick:()=> pushState.on ? pushDisable() : pushEnable()}, pushState.busy ? "Un momento…" : pushState.on ? "Desactivar avisos" : "Activar avisos"));
-}
-// ---------- Aviso escrito por el administrador: sale abajo en Partidos y llega a los móviles con avisos ----------
+// ---------- Avisos del administrador (texto libre y apuntados de la semana): solo dentro de la app, abajo en Partidos ----------
 const AVISO_DIAS = 7;                                                               // días que se queda en la app si nadie lo quita
 let avisoDraft = {title:"", text:""}, avisoSending = false;
-const avisoLive = () => { const a = S.aviso; return a?.text && Date.now() - (a.at || 0) < AVISO_DIAS * 86400000 ? a : null; };
-const avisoSeen = a => { try { return !loaded.has("ansee") || localStorage.getItem("lph-aviso-visto") === seenTag(String(a.at)); } catch { return false; } };
-const avisoRemove = () => write(()=>db.doc("config/aviso").delete(), "Aviso quitado de la app");
+const avisoLive = id => { const a = S[id]; return a?.text && Date.now() - (a.at || 0) < AVISO_DIAS * 86400000 ? a : null; };
+const avisoSeen = (a, key) => { try { return !loaded.has("ansee") || localStorage.getItem(key) === seenTag(String(a.at)); } catch { return false; } };
+const avisoRemove = id => write(()=>db.doc("config/"+id).delete(), "Aviso quitado de la app");
 const avisoBody = a => [h("h3",{style:"margin:0 0 6px;overflow-wrap:anywhere"}, a.title), h("p",{style:"white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10px"}, a.text)];
-function avisoCard(){
-  const a = avisoLive(); if (!a || avisoSeen(a)) return null;
-  return h("div",{class:"warn-box", id:"aviso"}, avisoBody(a),
+function avisoCard(id = "aviso", key = "lph-aviso-visto"){                           // config/aviso: texto libre; config/apuntados: lista de la semana
+  const a = avisoLive(id); if (!a || avisoSeen(a, key)) return null;
+  return h("div",{class:"warn-box", id}, avisoBody(a),
     h("div",{class:"spread"}, h("span",{class:"note"}, new Date(a.at).toLocaleString("es-ES",{weekday:"long", day:"numeric", month:"long", hour:"2-digit", minute:"2-digit"})),
-      h("button",{class:"btn small", type:"button", onclick:()=>{ try { localStorage.setItem("lph-aviso-visto", seenTag(String(a.at))); } catch {} render(); }}, "Entendido")));
+      h("button",{class:"btn small", type:"button", onclick:()=>{ try { localStorage.setItem(key, seenTag(String(a.at))); } catch {} render(); }}, "Entendido")));
 }
-function openAviso(sendPush){                                                        // 1) escribir  2) ver cómo queda y enviar
-  const {close, show} = modal("avbox"), on = !!S.config?.pushOn;
+function openAviso(){                                                                // 1) escribir  2) ver cómo queda y publicar
+  const {close, show} = modal("avbox");
   const edit = () => {
     const ti = h("input",{id:"av-title", maxlength:"60", placeholder:"Aviso de LPH Golf", value:avisoDraft.title}), ta = h("textarea",{id:"av-text", rows:"6", maxlength:"500", placeholder:"Escribe aquí el aviso…"});
     ta.value = avisoDraft.text;
@@ -3133,20 +3090,18 @@ function openAviso(sendPush){                                                   
   const review = () => {
     const a = {title: avisoDraft.title.trim() || "Aviso de LPH Golf", text: avisoDraft.text.trim()};
     const go = h("button",{class:"btn", type:"button", style:"flex:1", onclick: async ()=>{
-      if (avisoSending) return; avisoSending = true; go.disabled = true; go.textContent = "Enviando…";
+      if (avisoSending) return; avisoSending = true; go.disabled = true; go.textContent = "Publicando…";
       try {
-        if (!await write(()=>db.doc("config/aviso").set({...a, by: myPid() || "admin", at: Date.now()}))) return;   // sin guardar no se envía nada; se puede reintentar
+        if (!await write(()=>db.doc("config/aviso").set({...a, by: myPid() || "admin", at: Date.now()}), "Aviso puesto en la app")) return;   // si falla, se puede reintentar
         avisoDraft = {title:"", text:""}; close();
-        if (on) await sendPush(a.title, a.text, "El aviso está en la app, pero no se pudo enviar a los móviles", "/#partida"); else toast("Aviso puesto en la app");
-      } finally { avisoSending = false; go.disabled = false; go.textContent = "Enviar"; }
-    }}, "Enviar");
-    show(h("h3",{style:"margin:0 0 10px"}, "¿Enviar este aviso?"), h("div",{class:"warn-box", style:"max-height:45vh;overflow:auto"}, avisoBody(a)),
-      h("p",{class:"note", style:"margin:10px 0"}, (on ? "Llegará ahora a los móviles con avisos activados y todos" : "Todos") + " lo verán abajo en Partido durante " + AVISO_DIAS + " días." + (avisoLive() ? " Sustituye al aviso anterior." : "")),
+      } finally { avisoSending = false; go.disabled = false; go.textContent = "Publicar"; }
+    }}, "Publicar");
+    show(h("h3",{style:"margin:0 0 10px"}, "¿Publicar este aviso?"), h("div",{class:"warn-box", style:"max-height:45vh;overflow:auto"}, avisoBody(a)),
+      h("p",{class:"note", style:"margin:10px 0"}, "Todos lo verán dentro de la app, abajo en Partido, durante " + AVISO_DIAS + " días." + (avisoLive("aviso") ? " Sustituye al aviso anterior." : "")),
       h("div",{class:"row"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:edit}, "Corregir"), go));
   };
   edit();
 }
-let pushAdm = {loading:false, rows:null, at:0};
 function next7Text(){
   const today = todayStr(), L = [];
   for (let i = 0; i < 7; i++){ const d = addDays(today, i);
@@ -3156,28 +3111,19 @@ function next7Text(){
     L.push(wdName(d) + " " + new Date(d+"T12:00:00").toLocaleDateString("es-ES",{day:"numeric", month:"short"}) + " (" + ss.length + ")" + (cs.length ? " · " + cs.join(" / ") : "") + ": " + ss.map(s=>(S.guests[s.pid] ? pname(s.pid) : short(s.pid)) + (s.booking && !S.days[d]?.noBooking ? " (hora)" : "")).join(", ")); }
   return L.length ? L.join("\n") : "";
 }
-function pushAdminCard(){
-  const on = !!S.config?.pushOn;
-  if (on && !pushAdm.loading && (!pushAdm.rows || Date.now() - pushAdm.at > 60000)){ pushAdm.loading = true;
-    sb.rpc("admin_push_count").then(({data})=>{ pushAdm = {loading:false, rows: data || [], at:Date.now()}; render(); }); }
-  const who = (pushAdm.rows || []).filter(r=>r.pid && S.players[r.pid]).map(r=>short(r.pid));
-  const send = async (title, body, failMsg, url = "/#dias") => {
-    const {data, error} = await sb.functions.invoke("send-push", {body:{title, body, url}});
-    if (error) return toast(failMsg || "No se pudo enviar el aviso");
-    toast("Aviso enviado a " + data.sent + (data.sent === 1 ? " móvil" : " móviles") + (data.failed ? " (" + data.failed + " fallaron)" : ""));
-  };
-  return card("Avisos en el móvil", on ? "Los jugadores pueden activarlos en su Perfil." : "Actívalo para que cada jugador pueda activar los avisos en su Perfil.",
+function avisosAdminCard(){
+  const live = (id, t) => avisoLive(id) ? h("div",{class:"day"}, h("p",{class:"note", style:"margin:0 0 6px"}, t), avisoBody(avisoLive(id)), confirmBtn("Quitar de la app", "ghost small", ()=>avisoRemove(id))) : null;
+  return card("Avisos", "Salen solo dentro de la app, abajo en Partido, durante " + AVISO_DIAS + " días o hasta que cada uno pulse «Entendido».",
     h("div",{class:"stack"},
-      h("button",{class:"btn" + (on ? " ghost" : ""), type:"button", onclick:()=>write(()=>db.doc("config/app").set({...(S.config||{}), pushOn: !on}), on ? "Avisos deshabilitados" : "Avisos habilitados")}, on ? "Deshabilitar avisos" : "Habilitar avisos para los jugadores"),
-      on ? h("p",{class:"note", style:"margin:0"}, who.length ? "Con avisos activados (" + who.length + "): " + who.join(", ") : "Todavía nadie ha activado los avisos.") : null,
-      h("button",{class:"btn", type:"button", onclick:()=>openAviso(send)}, "Escribir un aviso"),
-      avisoLive() ? h("div",{class:"day"}, h("p",{class:"note", style:"margin:0 0 6px"}, "Aviso puesto ahora en la app:"), avisoBody(avisoLive()), confirmBtn("Quitar de la app", "ghost small", avisoRemove)) : null,
-      on ? h("button",{class:"btn", type:"button", onclick:()=>{ const t = next7Text();
+      h("button",{class:"btn", type:"button", onclick:openAviso}, "Escribir un aviso"),
+      live("aviso", "Aviso puesto ahora en la app:"),
+      h("button",{class:"btn", type:"button", onclick:()=>{ const t = next7Text();
         if (!t) return toast("No hay nadie apuntado en los próximos 7 días");
-        const {close, show} = modal("pushprev");
+        const {close, show} = modal("av7");
         show(h("h3",{style:"margin:0 0 8px"}, "Apuntados próximos 7 días"), h("pre",{style:"white-space:pre-wrap;font:inherit;font-size:15px;margin:0 0 12px;max-height:50vh;overflow:auto"}, t),
           h("div",{class:"row"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:close}, "Cancelar"),
-            h("button",{class:"btn", type:"button", style:"flex:1", onclick:()=>{ close(); send("Apuntados para los próximos 7 días", t); }}, "Enviar"))); }}, "Enviar apuntados de los próximos 7 días") : null));
+            h("button",{class:"btn", type:"button", style:"flex:1", onclick:()=>{ close(); write(()=>db.doc("config/apuntados").set({title:"Apuntados para los próximos 7 días", text:t, by: myPid() || "admin", at: Date.now()}), "Lista puesta en la app"); }}, "Publicar"))); }}, "Publicar apuntados de los próximos 7 días"),
+      live("apuntados", "Lista de apuntados puesta ahora en la app:")));
 }
 
 // ---------- Quién se ha dado de alta (solo administrador) ----------
@@ -3267,10 +3213,10 @@ async function start(session){
   sub("admins", s=>S.admins = toMap(s));
   sub("guests", s=>S.guests = toMap(s));
   sub("allowed", s=>S.allowed = toMap(s));
-  sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; });
+  sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261223111155";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261223145739";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
