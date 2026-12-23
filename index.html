@@ -148,7 +148,7 @@ table.sc .hb[aria-current="true"]{background:var(--accent);color:var(--on-accent
 .matrix td.self{background:var(--soft)}
 .empty{color:var(--muted);padding:18px 0;text-align:center}
 .note{color:var(--muted);font-size:13px;max-width:65ch;margin:0}
-.shot{position:fixed;left:50%;transform:translateX(-50%);top:calc(10px + env(safe-area-inset-top,0px));background:#1f7a46;color:#fff;padding:12px 16px;border-radius:12px;font-weight:700;font-size:16px;z-index:30;width:max-content;max-width:calc(100% - 32px);box-shadow:0 6px 20px #0004;text-align:center}
+.shot{position:fixed;inset:0 0 auto;box-sizing:border-box;background:#1f7a46;color:#fff;padding:calc(6px + env(safe-area-inset-top,0px)) 16px 6px;border-radius:0 0 16px 16px;font-weight:800;line-height:1.15;z-index:60;box-shadow:0 6px 20px #0004;text-align:center;overflow:hidden;flex-direction:column;justify-content:center;gap:6px;cursor:pointer}.shot:not([hidden]){display:flex}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:8px;font-weight:600;z-index:20;max-width:calc(100% - 32px)}
 .grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}
 .photo{display:flex;flex-direction:column;gap:6px;min-width:0}.photo img{width:100%;aspect-ratio:3/4;object-fit:cover;object-position:top;border-radius:10px;display:block;background:var(--soft)}.photo .ph-empty{display:flex;align-items:center;justify-content:center;aspect-ratio:3/4;border:1px dashed var(--line);border-radius:10px;color:var(--muted);font-size:13px;text-align:center;padding:8px}.photo .row{gap:6px;flex-wrap:wrap}
@@ -2809,13 +2809,30 @@ function checkShots(){
   const ev = shotEvents();
   if (!shotPrimed){ Object.keys(ev).forEach(k=>shotSeen.add(k)); shotPrimed = true; return; }  // al abrir no se avisa de lo ya hecho
   for (const k of Object.keys(ev)) if (!shotSeen.has(k)){ shotSeen.add(k);
-    setTimeout(()=>{ const now = shotEvents(); if (now[k]) showShot(now[k]); }, 30000); }  // espera 30 s por si era un toque de paso o se corrige
+    setTimeout(()=>{ const now = shotEvents(); if (now[k]) showShot(k); }, 30000); }  // espera 30 s por si era un toque de paso o se corrige
 }
-function showShot(msg){ shotQ.push(msg); if (shotQ.length === 1) nextShot(); }
-function nextShot(){ const el = document.getElementById("shot"); if (!shotQ.length){ el.hidden = true; return; }
-  el.textContent = "⛳ " + shotQ[0]; el.hidden = false; clearTimeout(nextShot.t);
-  el.onclick = ()=>{ clearTimeout(nextShot.t); shotQ.shift(); nextShot(); };            // tocándolo se quita antes
-  nextShot.t = setTimeout(()=>{ shotQ.shift(); nextShot(); }, 15000); }                  // 15 s en pantalla
+let shotAt = 0, shotMs = [];
+function showShot(k){ shotQ.push(k); shotAt = Date.now(); drawShot(); }
+function clearShot(){ if (shotQ.length && Date.now() - shotAt > 1000){ shotQ.length = 0; drawShot(); } }   // el primer segundo no cuenta: por si justo estabas tocando un botón cuando salió
+function drawShot(){                                                                // se queda hasta que se toque un botón de la app (o el propio anuncio)
+  const el = document.getElementById("shot"), now = shotQ.length ? shotEvents() : {}, ms = shotQ.map(k=>now[k]).filter(Boolean).slice(-4);   // si se corrige el golpe, el anuncio se quita
+  el.hidden = !ms.length; if (!ms.length){ shotQ.length = 0; return; }
+  shotMs = ms;
+  placeShot();
+}
+function placeShot(){                                                               // ocupa desde arriba hasta justo encima del hoyo que se está jugando, sin taparlo
+  const el = document.getElementById("shot"); if (el.hidden) return;
+  const bar = document.querySelector("header").getBoundingClientRect().bottom;
+  const box = [...document.querySelectorAll(".kp-box")].pop() || document.querySelector("main .hole-head")?.closest(".card"), R = box?.getBoundingClientRect();
+  const room = R && R.bottom > bar && R.top < innerHeight ? R.top - 8 : Infinity;    // si el hoyo no está a la vista, no limita
+  const H = Math.round(Math.max(bar, Math.min(room, innerHeight * (room === Infinity ? .34 : .45)))); el.style.height = H + "px";
+  const txt = (H < 100 ? shotMs.slice(-2).map(m=>m.replace(/( en el hoyo \d+) de .*$/, "$1")) : shotMs).map(m=>"⛳ " + m);   // con poco sitio (pantalla desplazada), sin el nombre del campo
+  if (el.dataset.t !== txt.join("|")){ el.dataset.t = txt.join("|"); el.replaceChildren(...txt.map(t=>h("div",{}, t))); }
+  for (let f = 34; f >= 12; f -= 2){ el.style.fontSize = f + "px"; if (el.scrollHeight <= H + 1) break; }   // la letra más grande que quepa
+}
+document.addEventListener("click", e=>{ if (e.target.closest?.("button,a,select,input,textarea,summary,#shot")) clearShot(); }, true);
+document.querySelector("main").addEventListener("scroll", placeShot, {passive:true});
+addEventListener("resize", placeShot);
 function render(){
   const k = current();
   if (authMode === "newpass" || !db){ document.getElementById("tabs").replaceChildren(); $view.replaceChildren(authScreen()); return; }
@@ -2828,6 +2845,7 @@ function render(){
   const fakeBar = todayStr() !== realToday() ? h("div",{class:"notice", role:"status", style:"display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-bottom:12px"},
     h("strong",{style:"flex:1 1 180px"}, "Fecha de pruebas: la app funciona como si hoy fuera el " + fmtDate(todayStr()) + "."), h("button",{class:"btn ghost small", type:"button", onclick:()=>setFakeDay(null)}, "Volver a hoy")) : null;
   $view.replaceChildren(...[fakeBar, VIEWS[k](lastDv)].flat().filter(Boolean));
+  if (shotQ.length) drawShot();
   if (focus){ const el = document.getElementById(focus); if (el && el.tagName !== "BUTTON") el.focus(); }
 }
 function scheduleRender(){ if (renderQueued) return; renderQueued = true; requestAnimationFrame(()=>{ renderQueued = false;
@@ -3147,7 +3165,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; });
   render();
 }
-const APP_VER = "v20261223073800";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261223075500";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
