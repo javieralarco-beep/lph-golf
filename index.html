@@ -306,12 +306,12 @@ function splitSizes(n, dn = n){ if (n === 2) return dn === 2 ? [2] : null;   // 
 function shuffle(a){ a = [...a]; for (let i = a.length-1; i > 0; i--){ const j = Math.floor(Math.random()*(i+1)); [a[i],a[j]] = [a[j],a[i]]; } return a; }
 
 // ================= Estado =================
-const S = {players:{}, courses:{}, games:{}, signups:{}, links:{}, seasons:{}, days:{}, admins:{}, guests:{}, notes:{}, xrounds:{}, pools:{}, sidebets:{}, config:null, aviso:null};
+const S = {players:{}, courses:{}, games:{}, signups:{}, links:{}, seasons:{}, days:{}, admins:{}, guests:{}, notes:{}, xrounds:{}, pools:{}, sidebets:{}, ansee:{}, config:null, aviso:null};
 const MAX_ADMINS = 8;
 const loaded = new Set(); const NEED = ["players","courses","games","signups","links","seasons","config"];
 let authMode = null, authEmail = "", authMsg = "", booted = false;
 let db = null, user = null, uid = null, isOwner = false, canWrite = true, offline = false;
-let rankTab = "dia", openGame = null, curHole = {}, curStart = {}, profilePid = null, h2hRival = null, h2hScope = "season", stbHistOpen = false, whsOpen = false, anOpen = false, histOpen = false, holeAvgOpen = false, holeAvgCourse = null, parAvgOpen = false, signupFor = null, rankSeason = null;
+let rankTab = "dia", openGame = null, curHole = {}, curStart = {}, profilePid = null, h2hRival = null, h2hScope = "season", stbHistOpen = false, whsOpen = false, anOpen = false, anGoto = false, histOpen = false, holeAvgOpen = false, holeAvgCourse = null, parAvgOpen = false, signupFor = null, rankSeason = null;
 const $view = document.getElementById("view");
 const ymd = d => d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
 let fakeDay = null; try { fakeDay = sessionStorage.getItem("lph-day"); } catch {}   // fecha que el administrador elige como "hoy" (solo en su app)
@@ -515,6 +515,16 @@ function analysisText(pid, dv, A){                                              
   sec("Dónde ganar golpes", tips);
   out.push(h("p",{class:"note", style:"margin-top:12px"}, "La media usa hasta las últimas " + AN_MAX + " vueltas de la app y campeonatos. Lo de casa, fuera y pares sale solo de las " + all.n + " vueltas de la app apuntadas hoyo a hoyo; una X cuenta como doble bogey más los golpes recibidos. Con pocas vueltas, parte de las diferencias puede ser azar."));
   return out;
+}
+const AN_STEPS = [10, 20, 50];                                                     // vueltas a las que sale el aviso en Partidos
+function analysisNag(dv){                                                          // abajo en Partidos: se queda hasta que el jugador lo pincha (se guarda en su ficha, vale para todos sus móviles)
+  const me = myPid(); if (!me || !dv?.st[me] || !loaded.has("ansee")) return null;
+  const n = analysis(me, dv).n, step = AN_STEPS.filter(x=>n >= x).pop();
+  if (!step || (S.ansee[me]?.n || 0) >= step) return null;
+  return h("button",{class:"notice", id:"annag", type:"button", style:"display:block;width:100%;text-align:left;font:inherit;font-size:16px;cursor:pointer", onclick:()=>{
+      const doc = {n:step, at:Date.now()}; S.ansee[me] = doc; db.doc("ansee/"+me).set(doc).catch(()=>{});
+      profilePid = null; anGoto = true; location.hash = "#perfil"; }},
+    h("strong",{}, "Ya tienes " + n + " vueltas registradas en la app."), " Puedes ver tu análisis en Perfil. ", h("span",{style:"font-weight:700;text-decoration:underline"}, "Pincha aquí"));
 }
 function analysisCard(pid, dv){
   const T = "Análisis de juego", A = analysis(pid, dv);
@@ -1355,22 +1365,22 @@ function sideCard(g, me){                                                       
   return card("Partidos por fuera", "Individuales con jugadores de otro grupo. Solo los veis los dos que jugáis.",
     list.map(sb=>sideLine(sb, me)), canNew ? h("button",{class:"btn", type:"button", style:"margin-top:8px", onclick:()=>openSideWizard(g)}, "Partidos por fuera") : null);
 }
-function viewPartida(){
+function viewPartida(dv){
   const me = myPid(), today = todayStr();
   if (openGame && S.games[openGame] && canSee(S.games[openGame])) return scorecard({id:openGame, ...S.games[openGame]});
   openGame = null;
   const open = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g => canSee(g) && (g.date === today || (g.draw === "tarjeta" && g.status === "playing" && g.players.includes(me))))   // solo los de hoy, y mis tarjetas sin partido de otros días que estén a medias
     .sort((a,b)=> (b.players.includes(me)?1:0)-(a.players.includes(me)?1:0) || b.date.localeCompare(a.date) || byTee(a, b));
   const live = h("div",{class:"stack"}, h("button",{class:"btn", type:"button", onclick:()=>{ location.hash = "#dias"; }}, "Apuntarme otro día"), liveBox(), cardBox());   // abajo: apuntarse, partido en directo y tarjeta suelta
-  if (!open.length) return card("Partidos de hoy", null, h("p",{class:"empty"}, "Hoy no hay partidos. El día del partido, cualquier jugador apuntado puede generarlos desde Apuntarse, o crear aquí un partido en directo."), live);
-  return card("Partidos de hoy", "Toca un partido para meter los resultados hoyo a hoyo.",
+  if (!open.length) return [card("Partidos de hoy", null, h("p",{class:"empty"}, "Hoy no hay partidos. El día del partido, cualquier jugador apuntado puede generarlos desde Apuntarse, o crear aquí un partido en directo."), live), analysisNag(dv)];
+  return [card("Partidos de hoy", "Toca un partido para meter los resultados hoyo a hoyo.",
     h("div",{class:"stack"}, open.map(g=>{
       const c = courseOf(g), calc = gameCalc(g, c);
       return h("button",{class:"day", type:"button", style:"text-align:left;cursor:pointer;background:var(--card);color:var(--fg);font:inherit", onclick:()=>{ openGame = g.id; render(); scrollTop0(); }},
         h("div",{class:"spread"}, h("h3",{}, (g.draw === "tarjeta" ? "Tarjeta" : "Partido " + g.order) + " · " + (c?.name || "Campo") + (g.date !== today ? " · " + fmtDate(g.date) : "")), statusChip(g)),
         h("div",{class:"names", style:"color:var(--fg);font-size:17px"}, g.players.map((p,i)=>[i ? " · " : "", h("b",{}, short(p))])),
         g.players.includes(me) ? h("span",{class:"chip flag", style:"align-self:flex-start"},"Tu partido") : null);
-    })), (()=>{ const mg = open.find(g=>g.players.includes(me) && g.status === "playing" && !isLive(g)); return mg ? sideCard(mg, me) : null; })(), h("div",{style:"margin-top:12px"}, live));
+    })), (()=>{ const mg = open.find(g=>g.players.includes(me) && g.status === "playing" && !isLive(g)); return mg ? sideCard(mg, me) : null; })(), h("div",{style:"margin-top:12px"}, live)), analysisNag(dv)];
 }
 function statusChip(g){ return g.status==="validated" ? h("span",{class:"chip ok"},"Terminado") : g.status==="finished" ? h("span",{class:"chip warn"},"Terminado, falta validar") : h("span",{class:"chip"},"En juego"); }
 
@@ -2410,7 +2420,7 @@ function viewPerfil(dv){
       return h("div",{style:"margin-top:12px"}, h("p",{class:"note"}, "Últimas 10 vueltas (hcp jugado, la más reciente primero). En rojo, las 5 que cuentan para la media."),
         h("div",{class:"last10"}, s.hist.map((v,i)=>h("span",{class: used.has(i) ? "used" : null, title: used.has(i) ? "Cuenta para la media" : null}, fmtH(v))))); })()));
   out.push(card("Gráficos", null, profileCharts(pid, dv)));
-  out.push(analysisCard(pid, dv));
+  out.push(h("div",{id:"analisis"}, analysisCard(pid, dv)));
   out.push((()=>{                                                                  // handicap WHS, solo información
     const btn = h("button",{class:"btn" + (whsOpen ? " ghost" : ""), type:"button", "aria-expanded": whsOpen ? "true" : "false", onclick:()=>{ whsOpen = !whsOpen; render(); }}, whsOpen ? "Ocultar detalle" : "Ver vueltas WHS");
     const W = whsInfo(pid, dv.val);
@@ -2819,7 +2829,8 @@ function render(){
 function scheduleRender(){ if (renderQueued) return; renderQueued = true; requestAnimationFrame(()=>{ renderQueued = false;
   const a = document.activeElement; if (a && (a.tagName==="INPUT" || a.tagName==="TEXTAREA") && a.type!=="checkbox"){ a.addEventListener("blur", ()=>scheduleRender(), {once:true}); return; }
   render(); }); }
-addEventListener("hashchange", ()=>{ if (current()!=="partida") openGame = null; render(); scrollTop0(); });
+addEventListener("hashchange", ()=>{ if (current()!=="partida") openGame = null; render(); scrollTop0();
+  if (anGoto){ anGoto = false; document.getElementById("analisis")?.scrollIntoView({block:"start"}); } });
 render();
 
 // ================= Datos: Supabase =================
@@ -3125,13 +3136,14 @@ async function start(session){
   sub("pools", s=>S.pools = toMap(s));
   sub("sidebets", s=>S.sidebets = toMap(s));
   sub("xrounds", s=>S.xrounds = toMap(s));
+  sub("ansee", s=>S.ansee = toMap(s));
   sub("admins", s=>S.admins = toMap(s));
   sub("guests", s=>S.guests = toMap(s));
   sub("allowed", s=>S.allowed = toMap(s));
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; });
   render();
 }
-const APP_VER = "v20261223071059";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261223072501";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
