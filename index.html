@@ -447,10 +447,10 @@ function whsInfo(pid, games, upTo){                                             
 const courseReady = c => !!(c && Array.isArray(c.par) && c.par.length === 18 && Array.isArray(c.si) && c.si.length === 18);
 
 // ---------- Derivados: handicap interno y rankings ----------
-function derive(){
+function derive(until){                                                            // until: solo lo jugado antes de esa fecha
   const st = {};
   for (const [id,p] of Object.entries(S.players)) st[id] = {hist:[...(p.seed||[])], histD:(p.seed||[]).map(()=>null), played:0, last:null, lphLine:[], lvl:[]};
-  const val = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g=>g.status==="validated");
+  const val = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g=>g.status==="validated" && (!until || g.date < until));
   val.sort((a,b)=> a.date.localeCompare(b.date) || (a.createdAt||0)-(b.createdAt||0) || (a.order||0)-(b.order||0));
   const calc = {}; for (const g of val) calc[g.id] = gameCalc(g, courseOf(g));
   // Un día computa para handicap si es en campo de ranking y juegan 4 o más (ya no hace falta que alguien haga 34)
@@ -518,16 +518,34 @@ function seasonRank(dv, season){
   }
   return {stb, mx, dbl, mp, games};
 }
-function bookingRank(dv){                                                          // ranking de vagos: no se reinicia
+function bookingRank(dv, before){                                                  // ranking de vagos: no se reinicia; before: como estaba antes de esa fecha
   const today = todayStr(), book = {}, played = {};                               // solo cuentan los campos de ranking (Puerta de Hierro)
   const rk = g => !!courseOf(g)?.ranking;
   const offDay = d => { if (S.days[d]?.noBooking) return true; const gs = Object.values(S.games).filter(g=>g.date===d); return !gs.some(g=>rk(g) && g.players.some(p=>hasScores(g, p))); };   // solo cuenta si ese día se jugó (algún partido de ranking con resultados)
   for (const g of dv.val) if (rk(g)) for (const p of g.players) if (hasScores(g, p)) (played[p] ||= new Set()).add(g.date);   // sin resultados no cuenta como jugado
-  for (const s of Object.values(S.signups)) if (s.booking && s.date <= today && !offDay(s.date)) book[s.pid] = (book[s.pid]||0) + 1;
+  for (const s of Object.values(S.signups)) if (s.booking && s.date <= today && (!before || s.date < before) && !offDay(s.date)) book[s.pid] = (book[s.pid]||0) + 1;
   const out = {};
   for (const p of Object.keys(S.players)){ const adj = S.players[p].bookAdj || {}, b = (book[p] || 0) + (Number(adj.book) || 0), d = (played[p]?.size || 0) + (Number(adj.days) || 0); if (!b && !d) continue;   // bookAdj: ajuste a mano (días que cogió hora / jugados sin registrar)
     out[p] = {book:b, days:d, ratio: b ? (d ? b/d : Infinity) : -d}; }            // nunca cogió hora: −días jugados; si no, días que cogió hora ÷ días jugados
   return out;
+}
+
+function leaders(dv, season, before){                                                // primeros de cada ranking; si empatan de verdad (sin contar el desempate al azar), todos
+  const same = (x, y) => Math.abs(x - y) < 1e-9 || x === y;
+  const R = seasonRank(dv, season), pool = Object.keys(R.stb).filter(p=>R.stb[p].pts > 0).sort(cmpStb(R, dv));
+  const A = stbAvgRank(dv, season).rows, B = bookingRank(dv, before), lazy = Object.keys(B).sort(cmpB(B));
+  return {pool: pool.filter(p=>same(R.stb[p].pts, R.stb[pool[0]].pts) && same(dv.st[p].C, dv.st[pool[0]].C)),
+    stb: A.filter(r=>same(r.avg, A[0].avg) && r.n === A[0].n).map(r=>r.p), lazy: lazy.filter(p=>same(B[p].ratio, B[lazy[0]].ratio))};
+}
+const poolSeason = (dv, day) => dv.val.find(g=>g.date === day && courseOf(g)?.ranking)?.seasonId;   // temporada de la pool de ese día
+const leaderSeason = (dv, day) => { const s = poolSeason(dv, day); return s !== curSeason() && S.seasons[s]?.name ? " (" + S.seasons[s].name + ")" : ""; };   // si ya se ha cerrado, se dice cuál es
+function leaderNews(dv, day){                                                       // líder de cada ranking tras la pool de ese día, comparado con el de antes
+  const season = poolSeason(dv, day), now = leaders(dv, season), old = leaders(derive(day), season, day);
+  const names = ids => ids.map(p=>pname(p)).sort((a,b)=>a.localeCompare(b,"es")).join(", ").replace(/, ([^,]*)$/, " y $1");
+  return [["pool","Pool"],["stb","Stableford"],["lazy","Vagos"]].filter(([k])=>now[k].length).map(([k,label])=>{
+    const n = now[k], o = old[k], stay = n.every(p=>o.includes(p)), who = h("b",{}, names(n));
+    if (stay) return h("li",{}, label + ": no cambia, " + (n.length > 1 ? "siguen " : "sigue "), who, n.length < o.length ? " (antes empatado con " + names(o.filter(p=>!n.includes(p))) + ")" : null);
+    return h("li",{}, label + ": ", h("b",{}, n.length > 1 ? "nuevos líderes, " : "nuevo líder, "), who, o.length ? " (antes " + names(o) + ")" : null); });
 }
 
 function isLaziest(pid){                                                             // ¿está entre los 5 primeros del ranking Hora (vagos)? (empates en el 5º también)
@@ -608,7 +626,8 @@ function viewDias(dv){
     if (L && !Object.values(S.games).some(g=>g.date > L && !isLive(g))){ const ch = Object.entries(dv.dayChg[L]).filter(([id])=>S.players[id]).sort((a,b)=>pname(a[0]).localeCompare(pname(b[0]),"es"));
       const pts = n => n + (n === 1 ? " punto" : " puntos");
       out.push(h("div",{class:"warn-box hchg"}, h("b",{}, "Pool del " + fmtDay(L) + ": "), ch.length ? h("ul",{style:"margin:6px 0 0;padding-left:20px"}, ch.map(([id,[a,b]])=>h("li",{},
-          h("b",{}, pname(id)), (b < a ? " baja " : " sube ") + pts(Math.abs(b - a)) + " (" + fmtH(a) + " → " + fmtH(b) + ")"))) : "no hay cambios de handicap.")); } }
+          h("b",{}, pname(id)), (b < a ? " baja " : " sube ") + pts(Math.abs(b - a)) + " (" + fmtH(a) + " → " + fmtH(b) + ")"))) : "no hay cambios de handicap.",
+        (l => l.length ? h("div",{style:"margin-top:8px"}, h("b",{}, "Líderes" + leaderSeason(dv, L) + ":"), h("ul",{style:"margin:6px 0 0;padding-left:20px"}, l)) : null)(leaderNews(dv, L)))); } }
   { const a = avisoCard(); if (a) out.unshift(a); }
   if (!me && !isAdmin()) out.push(card("¿Quién eres?", "Para apuntarte y meter resultados, elige antes tu nombre en la pestaña Perfil."));
   if ((me || isAdmin()) && canWrite) out.push(h("button",{class:"btn big-cta", type:"button", onclick:()=>openSignupWizard()}, "Apuntarme"));
