@@ -311,7 +311,7 @@ const MAX_ADMINS = 8;
 const loaded = new Set(); const NEED = ["players","courses","games","signups","links","seasons","config"];
 let authMode = null, authEmail = "", authMsg = "", booted = false;
 let db = null, user = null, uid = null, isOwner = false, canWrite = true, offline = false;
-let rankTab = "dia", openGame = null, curHole = {}, curStart = {}, profilePid = null, h2hRival = null, h2hScope = "season", stbHistOpen = false, whsOpen = false, histOpen = false, holeAvgOpen = false, holeAvgCourse = null, parAvgOpen = false, signupFor = null, rankSeason = null;
+let rankTab = "dia", openGame = null, curHole = {}, curStart = {}, profilePid = null, h2hRival = null, h2hScope = "season", stbHistOpen = false, whsOpen = false, anOpen = false, histOpen = false, holeAvgOpen = false, holeAvgCourse = null, parAvgOpen = false, signupFor = null, rankSeason = null;
 const $view = document.getElementById("view");
 const ymd = d => d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
 let fakeDay = null; try { fakeDay = sessionStorage.getItem("lph-day"); } catch {}   // fecha que el administrador elige como "hoy" (solo en su app)
@@ -421,6 +421,111 @@ function profileCharts(pid, dv){                                                
     c1 ? h("p",{class:"note", style:"margin:2px 0 0"}, "Últimos 100 días jugados: cada punto del eje es un día que jugaste. Federación: los cambios se guardan desde el 6 de diciembre de 2026; antes, la línea empieza con el valor de ese día.") : null,
     c2 || h("p",{class:"note"}, "Aún no hay vueltas para el gráfico de nivel."),
     c2 ? h("p",{class:"note", style:"margin:2px 0 0"}, "Últimos 100 días jugados. Nivel de juego = diferencial del WHS interno de cada vuelta (solo vueltas en campos con barras y campeonatos metidos a mano). Cuanto más bajo, mejor.") : null];
+}
+// ---------- Análisis de juego (perfil): media, desviación típica y comentarios ----------
+const AN_MIN = 10, AN_MAX = 100;                                                   // mínimo de vueltas para hacerlo y máximo que se usan
+const meanOf = a => a.reduce((t,v)=>t+v,0) / a.length;
+const sdOf = a => { const m = meanOf(a); return a.length > 1 ? Math.sqrt(a.reduce((t,v)=>t+(v-m)**2,0) / (a.length-1)) : 0; };
+const fmtMon = d => new Date(d+"T12:00:00").toLocaleDateString("es-ES",{month:"short", year:"numeric"});
+const andList = a => a.length < 2 ? a.join("") : a.slice(0,-1).join(", ") + " y " + a[a.length-1];
+function analysis(pid, dv){                                                        // vueltas con nivel de juego (app y campeonatos), de más antigua a más reciente
+  const rounds = whsInfo(pid, dv.val.filter(g=>!retOf(g, pid))).all.slice(0, AN_MAX).map(x=>({d:x.g.date, v:x.d})).reverse(), n = rounds.length;
+  if (n < AN_MIN) return {n};
+  const vs = rounds.map(x=>x.v), k = n >= 15 ? 3 : 2, stages = [];                 // etapas: tres (o dos) grupos seguidos con las mismas vueltas
+  for (let i = 0; i < k; i++){ const r = rounds.slice(Math.round(i*n/k), Math.round((i+1)*n/k)), a = r.map(x=>x.v); stages.push({n:r.length, from:r[0].d, to:r[r.length-1].d, mean:meanOf(a), sd:sdOf(a)}); }
+  return {n, rounds, mean:meanOf(vs), sd:sdOf(vs), min:Math.min(...vs), max:Math.max(...vs), stages};
+}
+function bellChart(title, curves, dots, note){                                     // campanas de Gauss; dots: vueltas que se dibujan debajo
+  const W = 340, H = 190, L = 8, R = 8, T = 20, B = 22, sds = curves.map(c=>Math.max(c.sd, 0.5));
+  let x0 = Math.min(...curves.map((c,i)=>c.mean - 3*sds[i]), ...(dots||[])), x1 = Math.max(...curves.map((c,i)=>c.mean + 3*sds[i]), ...(dots||[]));
+  const step = x1 - x0 > 60 ? 20 : x1 - x0 > 25 ? 5 : x1 - x0 > 10 ? 2 : 1; x0 = Math.floor(x0/step)*step; x1 = Math.ceil(x1/step)*step;
+  const pdf = (c, s, x) => Math.exp(-((x - c.mean)**2) / (2*s*s)) / s, top = Math.max(...sds.map(s=>1/s)), base = H - B;
+  const X = v => L + (v - x0) / (x1 - x0) * (W - L - R), Y = p => base - p / top * (base - T), path = (c, s, a, b) => { let d = ""; for (let i = 0; i <= 80; i++){ const x = a + (b-a)*i/80; d += (i ? "L" : "M") + X(x).toFixed(1) + " " + Y(pdf(c, s, x)).toFixed(1) + " "; } return d; };
+  const g = [];
+  curves.forEach((c,i)=>{ const s = sds[i];
+    if (c.fill) g.push(sv("path",{d:path(c, s, c.mean - s, c.mean + s) + "L" + X(c.mean + s) + " " + base + " L" + X(c.mean - s) + " " + base + " Z", fill:c.color, "fill-opacity":0.16}));
+    g.push(sv("path",{d:path(c, s, x0, x1), fill:"none", stroke:c.color, "stroke-width":2, "stroke-linejoin":"round"}),
+      sv("line",{x1:X(c.mean), x2:X(c.mean), y1:Y(1/s), y2:base, stroke:c.color, "stroke-width":1.5, "stroke-dasharray":"3 3"}));
+    if (c.label) g.push(sv("text",{x:X(c.mean), y:Y(1/s) - 7, "text-anchor":"middle", "font-size":13, "font-weight":700, fill:"var(--fg)"}, c.label)); });
+  if (dots){ const w = 9 * (x1 - x0) / (W - L - R), bins = {}; for (const v of dots){ const b = Math.round(v / w); bins[b] = (bins[b] || 0) + 1; }   // cada punto, una vuelta; las parecidas se apilan
+    const dy = Math.min(9, (base - T - 10) / Math.max(...Object.values(bins)));
+    for (const [b,m] of Object.entries(bins)) for (let i = 0; i < m; i++) g.push(sv("circle",{cx:Math.min(W-R-4, Math.max(L+4, X(b*w))), cy:base - 5 - i*dy, r:4, fill:"var(--s1)", stroke:"var(--card)", "stroke-width":1.5})); }
+  g.push(sv("line",{x1:L, x2:W-R, y1:base, y2:base, stroke:"var(--muted)", "stroke-width":1}));
+  for (let v = x0; v <= x1 + 1e-9; v += step) g.push(sv("text",{x:X(v), y:H-6, "text-anchor": v === x0 ? "start" : v >= x1 ? "end" : "middle", "font-size":11, fill:"var(--muted)"}, String(v)));
+  return h("div",{class:"chart"}, h("h4",{}, title),
+    curves.length > 1 ? h("div",{class:"lg", style:"flex-direction:column"}, curves.map(c=>h("span",{}, h("i",{style:"background:" + c.color}), h("b",{style:"color:var(--fg)"}, c.name), " · media " + fmt1(c.mean) + " · desv. " + fmt1(c.sd)))) : null,
+    sv("svg",{viewBox:"0 0 "+W+" "+H, role:"img", "aria-label":title + ": " + curves.map(c=>(c.name ? c.name + ", " : "") + "media " + fmt1(c.mean) + ", desviación típica " + fmt1(c.sd)).join("; ")}, g),
+    note ? h("p",{class:"note", style:"margin:2px 0 0"}, note) : null);
+}
+function holeStats(list){                                                          // list: [{g, p}]; medias por vuelta de las tarjetas apuntadas hoyo a hoyo
+  const t = {n:0, over:0, pts:0, par:0, bog:0, dbl:0, bird:0, holes:0, by:{3:[0,0], 4:[0,0], 5:[0,0]}};
+  for (const {g, p, c, pts} of list){ t.n++; t.pts += pts;
+    for (let i = 0; i < 18; i++){ const v = medalOf(g, p, c, i); if (v == null) continue; const d = v - c.par[i]; t.holes++; t.over += d;
+      if (d < 0) t.bird++; if (d <= 0) t.par++; else if (d === 1) t.bog++; else t.dbl++; const b = t.by[c.par[i]]; if (b){ b[0] += d; b[1]++; } } }
+  if (!t.n) return null;
+  const k = 18 / t.holes; return {n:t.n, holes:t.holes, birdies:t.bird, bogPct:t.bog / t.holes, over:t.over*k, pts:t.pts / t.n, par:t.par*k, dbl:t.dbl*k, by:Object.fromEntries([3,4,5].map(x=>[x, t.by[x][1] ? t.by[x][0] / t.by[x][1] : null]))};
+}
+function analysisText(pid, dv, A){                                                 // comentarios: salen solos de los datos, sin coste
+  const me = pid === myPid(), y = (a, b) => me ? a : b, out = [], sec = (t, ...ls) => { const l = ls.flat().filter(Boolean); if (l.length) out.push(h("h3",{style:"margin:14px 0 4px"}, t), h("ul",{style:"margin:0;padding-left:20px"}, l.map(x=>h("li",{style:"margin:4px 0"}, x)))); };
+  const vs = A.rounds.map(x=>x.v), within = vs.filter(v=>Math.abs(v - A.mean) <= A.sd).length, S1 = A.stages[0], S2 = A.stages[A.stages.length-1];
+  const dm = S2.mean - S1.mean, se = Math.sqrt(S1.sd**2 / S1.n + S2.sd**2 / S2.n), rs = S1.sd ? S2.sd / S1.sd : 1;
+  const last = vs.slice(-3), prev = vs.slice(0, -3), dl = meanOf(last) - meanOf(prev);
+  sec("Media y regularidad",
+    "El nivel medio es " + fmt1(A.mean) + ", con una desviación típica de " + fmt1(A.sd) + ": " + within + " de las " + A.n + " vueltas están entre " + fmt1(A.mean - A.sd) + " y " + fmt1(A.mean + A.sd) + ". La mejor fue un " + fmt1(A.min) + " y la peor un " + fmt1(A.max) + ".",
+    "Evolución de la media: " + (Math.abs(dm) < Math.max(se, 0.5) ? "se mantiene, de " : dm < 0 ? "ha mejorado, de " : "ha empeorado, de ") + fmt1(S1.mean) + " en las primeras " + S1.n + " vueltas a " + fmt1(S2.mean) + " en las últimas " + S2.n + "." + (Math.abs(dm) >= Math.max(se, 0.5) && Math.abs(dm) < 2*se ? " Con tan pocas vueltas puede ser en parte azar." : ""),
+    "Evolución de la desviación: " + (rs > 1.25 ? "ha subido" : rs < 0.8 ? "ha bajado" : "se mantiene") + ", de " + fmt1(S1.sd) + " a " + fmt1(S2.sd) + ". " + (rs > 1.25 ? y("Eres", "Es") + " menos regular que antes." : rs < 0.8 ? y("Eres", "Es") + " más regular que antes." : "La regularidad es parecida."),
+    "Las tres últimas vueltas fueron " + andList(last.map(fmt1)) + (Math.abs(dl) < A.sd / 2 ? ", en línea con lo habitual." : dl < 0 ? ", mejor de lo habitual." : ", peor de lo habitual."));
+  const W = whsInfo(pid, dv.val), p = S.players[pid], fed = Number(p.fed);
+  sec("Handicap", "Federado " + (Number.isFinite(fed) ? fmt1(fed) : "–") + ", LPH " + fmtH(dv.st[pid].D) + (W.index != null ? " y WHS interno " + fmt1(W.index) : "") + ".");
+  const cards = q => dv.val.filter(g=>g.players.includes(q) && !retOf(g, q) && stbFin(g, q) == null && courseReady(courseOf(g)) && courseOf(g).par.every(v=>v != null))
+    .map(g=>({g, p:q, c:courseOf(g), home:isPH(g.courseId), pts:dv.calc[g.id].stb[q].pts})).filter(x=>Object.keys(x.g.scores?.[q] || {}).length >= 14);
+  const mine = cards(pid), H = holeStats(mine.filter(x=>x.home)), F = holeStats(mine.filter(x=>!x.home)), all = holeStats(mine), good = [], bad = [], tips = [];
+  if (!all || all.n < 3){ out.push(h("p",{class:"note", style:"margin-top:12px"}, "Para comentar el juego por hoyos hacen falta al menos 3 vueltas en la app apuntadas hoyo a hoyo.")); return out; }
+  const sg = v => (v < 0 ? "−" : "+") + fmt1(Math.abs(v)), sg2 = v => (v < 0 ? "−" : "+") + Math.abs(v).toLocaleString("es-ES",{minimumFractionDigits:2, maximumFractionDigits:2});
+  const line = (t, s) => t + " (" + s.n + (s.n === 1 ? " vuelta" : " vueltas") + "): " + sg(s.over) + " golpes sobre el par y " + fmt1(s.pts) + " puntos Stableford de media, con " + fmt1(s.par) + " hoyos en par o mejor y " + fmt1(s.dbl) + " dobles bogeys o peor.";
+  const both = H && F && H.n >= 3 && F.n >= 3, gap = both ? F.over - H.over : 0;
+  sec("En casa y fuera", H ? line("Puerta de Hierro", H) : null, F ? line("Otros campos", F) : null,
+    both ? (Math.abs(gap) < 2 ? "La diferencia entre casa y fuera es pequeña." : "Fuera " + (gap > 0 ? y("haces ", "hace ") + fmt1(gap) + " golpes más por vuelta." : y("haces ", "hace ") + fmt1(-gap) + " golpes menos por vuelta.")) : null);
+  sec("Pares 3, 4 y 5", "Golpes sobre el par en cada hoyo: " + andList([3,4,5].filter(k=>all.by[k] != null).map(k=>sg2(all.by[k]) + " en los pares " + k)) + ".");
+  const peers = H && H.n >= 3 && Number.isFinite(fed) ? holeStats(activeIds().filter(q=>q !== pid && Math.abs(Number(S.players[q].fed) - fed) <= 2.5).flatMap(q=>cards(q).filter(x=>x.home))) : null;
+  if (peers && peers.n >= 5){                                                      // comparación con los de handicap federado parecido (±2,5), solo en Puerta de Hierro
+    const cmpTo = (d, m, txt) => { if (d >= m) good.push("En casa, " + txt); else if (d <= -m) bad.push("En casa, " + txt); }, vsP = (a, b) => " (" + a + " frente a " + b + " de los de handicap parecido).";
+    cmpTo(peers.dbl - H.dbl, 0.8, y("haces ", "hace ") + (H.dbl < peers.dbl ? "menos" : "más") + " dobles bogeys" + vsP(fmt1(H.dbl), fmt1(peers.dbl)));
+    cmpTo(H.par - peers.par, 0.8, y("haces ", "hace ") + (H.par > peers.par ? "más" : "menos") + " pares" + vsP(fmt1(H.par), fmt1(peers.par)));
+    for (const k of [3,4,5]) if (H.by[k] != null && peers.by[k] != null) cmpTo(peers.by[k] - H.by[k], 0.12, y("juegas ", "juega ") + (H.by[k] < peers.by[k] ? "mejor" : "peor") + " los pares " + k + vsP(sg2(H.by[k]), sg2(peers.by[k])));
+  }
+  const worstF = both ? [3,4,5].filter(k=>H.by[k] != null && F.by[k] != null).sort((a,b)=>(F.by[b]-H.by[b]) - (F.by[a]-H.by[a]))[0] : null;
+  if (both && gap >= 2 && worstF) bad.push("Fuera, donde más se nota la diferencia es en los pares " + worstF + ": " + sg2(F.by[worstF]) + " por hoyo, frente a " + sg2(H.by[worstF]) + " en casa.");
+  if (all.bogPct >= 0.45) bad.push("El " + Math.round(all.bogPct*100) + " % de los hoyos acaban en bogey.");
+  const byC = {}; for (const x of mine) if (!x.g.xc) (byC[x.g.courseId] ||= []).push(x);
+  let easy = null;                                                                 // hoyos en los que nunca ha hecho el par (3 vueltas o más en ese campo)
+  for (const [cid, l] of Object.entries(byC).sort((a,b)=>isPH(b[0]) - isPH(a[0]))){ if (l.length < 3) continue; const c = S.courses[cid]; if (!c) continue;
+    const never = [...Array(18).keys()].filter(i=>{ const v = l.map(x=>medalOf(x.g, pid, c, i)); return v.every(z=>z != null && z > c.par[i]); }).sort((a,b)=>c.si[b]-c.si[a]).slice(0,4);
+    if (never.length){ const tx = andList([...never].sort((a,b)=>a-b).map(i=>i+1)); bad.push("En " + c.name + ", nunca " + y("has hecho", "ha hecho") + " el par en " + (never.length === 1 ? "el hoyo " + tx : "los hoyos " + tx) + " (" + l.length + " vueltas).");
+      const e = never.filter(i=>c.si[i] >= 12); if (e.length && (!easy || l.length > easy.n)) easy = {n:l.length, c, e:e.map(i=>i+1).sort((a,b)=>a-b)}; } }
+  if (both && gap <= -2) good.push(y("Te adaptas", "Se adapta") + " bien a otros campos: fuera " + y("haces", "hace") + " menos golpes que en casa.");
+  if (rs < 0.8) good.push("Cada vez " + y("eres", "es") + " más regular.");
+  if (dm <= -Math.max(se, 0.5)) good.push("El nivel medio va a mejor.");
+  sec("Puntos fuertes", good.length ? good.slice(0,3) : "De momento no destaca ninguno claro.");
+  sec("Puntos débiles", bad.length ? bad.slice(0,5) : "De momento no se ve ninguno claro.");
+  if (both && gap >= 2 && worstF) tips.push("Fuera, jugar los pares " + worstF + " a asegurar el bogey.");
+  if (easy) tips.push("En " + easy.c.name + ", buscar el par en " + (easy.e.length === 1 ? "el hoyo " : "los hoyos ") + andList(easy.e) + ", de los más fáciles según su índice.");
+  if (all.dbl >= 3.5) tips.push("Evitar los dobles bogeys: " + y("haces ", "hace ") + fmt1(all.dbl) + " por vuelta.");
+  if (!tips.length){ const k = [3,4,5].filter(x=>all.by[x] != null).sort((a,b)=>all.by[b]-all.by[a])[0]; tips.push("En los pares " + k + ", donde más golpes se van sobre el par (" + sg2(all.by[k]) + " por hoyo)."); }
+  sec("Dónde ganar golpes", tips);
+  out.push(h("p",{class:"note", style:"margin-top:12px"}, "La media usa hasta las últimas " + AN_MAX + " vueltas de la app y campeonatos. Lo de casa, fuera y pares sale solo de las " + all.n + " vueltas de la app apuntadas hoyo a hoyo; una X cuenta como doble bogey más los golpes recibidos. Con pocas vueltas, parte de las diferencias puede ser azar."));
+  return out;
+}
+function analysisCard(pid, dv){
+  const T = "Análisis de juego", A = analysis(pid, dv);
+  if (A.n < AN_MIN) return card(T, null, h("p",{class:"note"}, "El análisis se hace a partir de " + AN_MIN + " vueltas con nivel de juego (de la app o campeonatos). Hay " + A.n + (AN_MIN - A.n === 1 ? "; falta 1." : "; faltan " + (AN_MIN - A.n) + ".")));
+  const cols = ["var(--s1)","var(--s2)","var(--s3)"], within = A.rounds.filter(x=>Math.abs(x.v - A.mean) <= A.sd).length;
+  const name = s => { const a = fmtMon(s.from), b = fmtMon(s.to); return (a === b ? a : a + " a " + b) + " (" + s.n + ")"; };
+  return card(T, null, h("div",{class:"grid2"}, stat(fmt1(A.mean), "Nivel medio"), stat(fmt1(A.sd), "Desviación típica"), stat(A.n, "Vueltas (máx. " + AN_MAX + ")")),
+    bellChart("Campana de Gauss", [{mean:A.mean, sd:A.sd, color:"var(--s1)", fill:true, label:"Media " + fmt1(A.mean)}], A.rounds.map(x=>x.v), "Cada punto es una vuelta. En la zona sombreada, de " + fmt1(A.mean - A.sd) + " a " + fmt1(A.mean + A.sd) + ", están " + within + " de las " + A.n + ". Más a la izquierda es mejor."),
+    bellChart("Cómo ha cambiado", A.stages.map((s,i)=>({name:name(s), mean:s.mean, sd:s.sd, color:cols[i]})), null, "Las vueltas, de la más antigua a la más reciente, en " + (A.stages.length === 3 ? "tres" : "dos") + " grupos parecidos (entre paréntesis, cuántas). Una campana más estrecha indica más regularidad."),
+    h("button",{class:"btn" + (anOpen ? " ghost" : ""), type:"button", style:"margin-top:12px", "aria-expanded": anOpen ? "true" : "false", onclick:()=>{ anOpen = !anOpen; render(); }}, anOpen ? "Ocultar comentarios" : "Ver comentarios"),
+    anOpen ? analysisText(pid, dv, A) : null);
 }
 function whsInfo(pid, games, upTo){                                                      // WHS solo informativo: no cambia el handicap LPH
   const fed = Number(S.players[pid]?.fed), diffs = [];
@@ -2305,6 +2410,7 @@ function viewPerfil(dv){
       return h("div",{style:"margin-top:12px"}, h("p",{class:"note"}, "Últimas 10 vueltas (hcp jugado, la más reciente primero). En rojo, las 5 que cuentan para la media."),
         h("div",{class:"last10"}, s.hist.map((v,i)=>h("span",{class: used.has(i) ? "used" : null, title: used.has(i) ? "Cuenta para la media" : null}, fmtH(v))))); })()));
   out.push(card("Gráficos", null, profileCharts(pid, dv)));
+  out.push(analysisCard(pid, dv));
   out.push((()=>{                                                                  // handicap WHS, solo información
     const btn = h("button",{class:"btn" + (whsOpen ? " ghost" : ""), type:"button", "aria-expanded": whsOpen ? "true" : "false", onclick:()=>{ whsOpen = !whsOpen; render(); }}, whsOpen ? "Ocultar detalle" : "Ver vueltas WHS");
     const W = whsInfo(pid, dv.val);
@@ -3025,7 +3131,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; });
   render();
 }
-const APP_VER = "v20261223035049";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261223071059";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
