@@ -173,8 +173,10 @@ select.sel-green{background:var(--accent);color:#fff;border-color:var(--accent);
 .gps-n{height:48px;border-radius:50%;border:2px solid var(--line);background:var(--card);color:var(--fg);font-size:26px;font-weight:700;line-height:1;cursor:pointer}
 .gps-m.big{flex:none;cursor:auto}.gps-m.big b{font-size:36px}.gps-m.big .c b{font-size:54px}
 .gps-f{margin:0;font-size:13px;text-align:center;color:var(--muted)}
-.gps-map{flex:1;min-height:160px;position:relative;border-radius:12px;overflow:hidden;background:#26352a}.gps-map svg{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:manipulation}
+.gps-map{flex:1;min-height:160px;position:relative;border-radius:12px;overflow:hidden;background:#26352a}.gps-map svg{position:absolute;inset:0;width:100%;height:100%;cursor:crosshair;touch-action:none}
 .gps-cr{position:absolute;left:8px;bottom:5px;font-size:10px;color:#fff;text-shadow:0 0 3px #000,0 0 3px #000;pointer-events:none}
+.gps-p{flex:none;min-height:56px;display:grid;grid-template-columns:1fr 1fr;gap:6px;text-align:center}.gps-p p{grid-column:1/-1;margin:0;align-self:center;font-size:14px;font-weight:600;color:var(--muted)}
+.gps-p div{background:var(--card);border:2px solid #f47230;border-radius:12px;padding:4px 6px}.gps-p small{display:block;font-size:13px;font-weight:600;line-height:1.2;color:var(--muted)}.gps-p b{display:block;font-family:var(--display);font-size:28px;line-height:1;font-variant-numeric:tabular-nums}
 .gps-b{flex-wrap:nowrap}.gps-b .btn{flex:1;padding-inline:8px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 .last10{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin-top:6px}.last10 span{display:flex;align-items:center;justify-content:center;min-height:44px;border:1px solid var(--line);border-radius:10px;font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--muted)}.last10 span.used{color:#d0302f;border-color:#d0302f;background:color-mix(in srgb,#d0302f 8%,transparent)}
@@ -1382,7 +1384,7 @@ function poolNews(dv){                                                          
           h("b",{}, pname(id)), (b < a ? " baja " : " sube ") + pts(Math.abs(b - a)) + " (" + fmtH(a) + " → " + fmtH(b) + ")"))) : "no hay cambios de handicap.",
         (l => l.length ? h("div",{style:"margin-top:8px"}, h("b",{}, "Líderes" + leaderSeason(dv, L) + ":"), h("ul",{style:"margin:6px 0 0;padding-left:20px"}, l)) : null)(leaderNews(dv, L)));
 }
-const partidaNews = dv => [weekendNag(), avisoCard(), avisoCard("apuntados", "lph-apuntados-visto"), analysisNag(dv), poolNews(dv)];              // todos los avisos, debajo de los partidos; el de la pool, siempre el último
+const partidaNews = dv => [avisoCard(), avisoCard("apuntados", "lph-apuntados-visto"), analysisNag(dv), poolNews(dv)];              // todos los avisos, debajo de los partidos; el de la pool, siempre el último
 function viewPartida(dv){
   const me = myPid(), today = todayStr();
   if (openGame && S.games[openGame] && canSee(S.games[openGame])) return scorecard({id:openGame, ...S.games[openGame]});
@@ -1697,19 +1699,19 @@ function openGps(cid, n0){                                                      
   gps.view?.close();
   let n = n0, near = false, mark = null, H, shown = "";
   const c = S.courses[cid], svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("role", "img"); svg.setAttribute("aria-label", "Foto aérea del hoyo");
-  const name = h("b",{}), meta = h("small",{}), trio = h("div",{class:"gps-m big"}), from = h("p",{class:"gps-f"}), warn = h("p",{class:"gps-w"});
+  const name = h("b",{}), meta = h("small",{}), trio = h("div",{class:"gps-m big"}), from = h("p",{class:"gps-f"}), warn = h("p",{class:"gps-w"}), mid = h("div",{class:"gps-p", "aria-live":"polite"});
   const btn = (l, fn, cls, lab) => h("button",{type:"button", class:cls, "aria-label":lab, onclick:fn}, l);
-  const zoom = btn("Ver green", ()=>{ near = !near; draw(); }, "btn ghost"), back = btn("", ()=>{ mark = null; draw(); }, "btn");
+  const zoom = btn("Ver green", ()=>{ near = !near; draw(); }, "btn ghost"), back = btn("Quitar punto", ()=>{ mark = null; draw(); }, "btn ghost");
   const go = k => { n = (n - 1 + k + 18) % 18 + 1; near = false; mark = null; draw(); };
   const map = h("div",{class:"gps-map"}, svg, h("div",{class:"gps-cr"}, "PNOA CC-BY 4.0 scne.es · © OpenStreetMap contributors"));
   const wrap = h("div",{id:"gpsv", role:"dialog", "aria-label":"Metros al green"},
     h("div",{class:"gps-h"}, btn("‹", ()=>go(-1), "gps-n", "Hoyo anterior"), h("div",{}, name, meta), btn("›", ()=>go(1), "gps-n", "Hoyo siguiente")),
-    trio, from, warn, map, h("div",{class:"row gps-b"}, zoom, back, btn("Cerrar", ()=>close(), "btn")));
+    trio, from, warn, map, mid, h("div",{class:"row gps-b"}, zoom, back, btn("Cerrar", ()=>close(), "btn")));
   const close = () => { ro.disconnect(); removeEventListener("keydown", esc); wrap.remove(); gps.view = null; gpsSync(); };
   const esc = e => { if (e.key === "Escape") close(); };
   function draw(){
     H = GEO[cid][n-1];
-    const st = gps.on ? gpsState(H) : {msg:"GPS desactivado"}, pos = mark || st.pos || H.path[0], d = gpsDist(H, pos), g = H.path[H.path.length-1], [x,y,w,ht] = H.box;
+    const st = gps.on ? gpsState(H) : {msg:"GPS desactivado"}, pos = st.pos || H.path[0], d = gpsDist(H, pos), g = H.path[H.path.length-1], [x,y,w,ht] = H.box;
     const r = svg.getBoundingClientRect(), A = (r.width / r.height) || .8, f = cid + "-" + n;
     let v; if (near) v = [g[0] - 95*A/2, -g[1] - 47.5, 95*A, 95]; else { const vw = Math.min(w, ht*A); v = [x + (w-vw)/2, -(y+ht), vw, ht];
       if (pos[1] < y || pos[1] > y+ht || pos[0] < v[0] || pos[0] > v[0]+vw){ const m = 25, x0 = Math.min(v[0], pos[0]-m), x1 = Math.max(v[0]+vw, pos[0]+m), y0 = Math.min(y, pos[1]-m), y1 = Math.max(y+ht, pos[1]+m); v = [x0, -y1, x1-x0, y1-y0]; } }   // fuera de la foto: se aleja para que se te vea
@@ -1717,16 +1719,26 @@ function openGps(cid, n0){                                                      
     if (shown !== f){ shown = f; svg.innerHTML = `<image href="gps/${f}.jpg" x="${x}" y="${-(y+ht)}" width="${w}" height="${ht}" preserveAspectRatio="none"/><image href="gps/${f}g.jpg" x="${g[0]-55}" y="${-g[1]-55}" width="110" height="110"/><g></g>`; }
     const px = Math.max(v[2]/r.width, v[3]/r.height) || 1, at = t => [pos[0]+d.u[0]*t, pos[1]+d.u[1]*t];
     const dot = (q, R, col) => `<circle cx="${q[0]}" cy="${-q[1]}" r="${R*px}" fill="${col}" stroke="#fff" stroke-width="${2*px}"/>`;
-    svg.lastChild.innerHTML = `<polygon points="${H.green.map(q=>q[0]+","+-q[1]).join(" ")}" fill="#fff3" stroke="#fff" stroke-width="${2*px}"/><line x1="${pos[0]}" y1="${-pos[1]}" x2="${g[0]}" y2="${-g[1]}" stroke="#f2c230" stroke-width="${2.5*px}"/>`
+    const line = (p, q, col, wd, ex = "") => `<line x1="${p[0]}" y1="${-p[1]}" x2="${q[0]}" y2="${-q[1]}" stroke="${col}" stroke-width="${wd*px}" ${ex}/>`;
+    const to = mark && Math.round(Math.hypot(mark[0]-pos[0], mark[1]-pos[1])), left = mark && Math.round(gpsDist(H, mark).mid);   // punto intermedio: tu posición no se mueve
+    const tag = (p, q, m) => { const W = 58*px, T = 26*px, cx = (p[0]+q[0])/2, cy = -(p[1]+q[1])/2, fit = (a, lo, hi) => Math.max(lo, Math.min(hi, a));   // metros junto a cada tramo, siempre dentro de la foto
+      const X = fit(cx + (cx > v[0]+v[2]/2 ? -44 : 44)*px, v[0]+W/2+4*px, v[0]+v[2]-W/2-4*px), Y = fit(cy, v[1]+T, v[1]+v[3]-36*px);
+      return `<rect x="${X-W/2}" y="${Y-T/2}" width="${W}" height="${T}" rx="${7*px}" fill="#fff" stroke="#f47230" stroke-width="${2*px}"/><text x="${X}" y="${Y+6.5*px}" text-anchor="middle" style="font-family:var(--display);font-weight:700;font-size:${19*px}px" fill="#16221a">${m} m</text>`; };
+    svg.lastChild.innerHTML = `<polygon points="${H.green.map(q=>q[0]+","+-q[1]).join(" ")}" fill="#fff3" stroke="#fff" stroke-width="${2*px}"/>` + line(pos, g, "#f2c230", 2.5, mark ? `stroke-dasharray="${5*px} ${5*px}" opacity=".7"` : "")
+      + (mark ? line(pos, mark, "#f47230", 3) + line(mark, g, "#f47230", 3) : "")
       + (near && !d.on ? dot(at(d.front), 6, "#1d7a44") + dot(at(d.back), 6, "#b42318") : "") + dot(g, near ? 7 : 4, "#f2c230")
-      + (st.pos ? `<circle cx="${st.pos[0]}" cy="${-st.pos[1]}" r="${Math.max(gps.pos.acc || 0, 14*px)}" fill="#257de044"/>` + dot(st.pos, 8, "#257de0") : "") + (mark || !st.pos ? dot(pos, 7, "#f47230") : "");
+      + (st.pos ? `<circle cx="${st.pos[0]}" cy="${-st.pos[1]}" r="${Math.max(gps.pos.acc || 0, 14*px)}" fill="#257de044"/>` + dot(st.pos, 8, "#257de0") : "") + (st.pos ? "" : dot(pos, 7, "#f47230"))
+      + (mark ? `<circle cx="${mark[0]}" cy="${-mark[1]}" r="${13*px}" fill="none" stroke="#fff" stroke-width="${2.5*px}"/>` + dot(mark, 5, "#f47230") + tag(pos, mark, to) + tag(mark, g, left) : "");
     name.textContent = "Hoyo " + n; meta.textContent = c.name + " · Par " + c.par[n-1];
     trio.replaceChildren(...gpsTrio(d));
-    from.textContent = mark ? "Metros desde el punto que has tocado" : st.pos ? "Metros desde tu posición (error de unos " + Math.max(1, Math.round(gps.pos.acc)) + " m)" : st.msg + ". Metros desde el tee";
+    from.textContent = st.pos ? "Metros desde tu posición (error de unos " + Math.max(1, Math.round(gps.pos.acc)) + " m)" : st.msg + ". Metros desde el tee";
     warn.textContent = GEO_MOVED[cid]?.[n] || ""; warn.hidden = !warn.textContent;
-    zoom.textContent = near ? "Ver hoyo" : "Ver green"; back.textContent = st.pos ? "Mi posición" : "Desde el tee"; back.hidden = !mark;
+    zoom.textContent = near ? "Ver hoyo" : "Ver green"; back.hidden = !mark;
+    mid.replaceChildren(...(mark ? [[st.pos ? "De ti al punto" : "Del tee al punto", to], ["Del punto al centro", left]].map(([l, m])=>h("div",{}, h("small",{}, l), h("b",{}, m))) : [h("p",{}, "Toca la foto para medir a un punto, por ejemplo un búnker")]));
   }
-  svg.addEventListener("click", e=>{ const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()); mark = [p.x, -p.y]; draw(); });
+  const pick = e => { const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse()); mark = [p.x, -p.y]; draw(); };   // tocar o arrastrar pone el punto intermedio
+  svg.addEventListener("pointerdown", e=>{ if (!e.isPrimary) return; try { svg.setPointerCapture(e.pointerId); } catch {} pick(e); });
+  svg.addEventListener("pointermove", e=>{ if (e.isPrimary && svg.hasPointerCapture(e.pointerId)) pick(e); });
   document.body.append(wrap); addEventListener("keydown", esc);
   const ro = new ResizeObserver(()=>draw()); ro.observe(svg);
   gps.view = {draw, close}; draw(); gpsSync();
@@ -2885,18 +2897,6 @@ async function autoLink(){                                                      
   try { await write(()=>db.doc("links/"+uid).set({pid, at:Date.now(), auto:true}), "Hola, " + pname(pid)); } finally { autoLinkBusy = false; }
 }
 const seenTag = v => { const r = S.ansee[myPid()]?.reset; return v + (r ? "|" + r : ""); };   // ansee/<jugador>.reset: al cambiarlo, a ese jugador le vuelven a salir los avisos ya cerrados
-function weekendNag(){                                                            // miércoles desde las 18:00 hasta el sábado: "Apúntate para el fin de semana" (no en agosto)
-  const now = new Date(), dow = now.getDay(), me = myPid();
-  if (!me || now.getMonth() === 7 || openGame) return null;                       // no estorba mientras se meten golpes
-  if (!((dow === 3 && now.getHours() >= 18) || dow === 4 || dow === 5 || dow === 6)) return null;
-  const sat = addDays(todayStr(), (6 - dow + 7) % 7), sun = addDays(sat, 1);
-  if ([addDays(sat, -1), sat, sun].some(d => S.signups[d+"_"+me])) return null;   // ya está apuntado a viernes, sábado o domingo
-  const key = "lph-wknd-" + sat; try { if (!loaded.has("ansee") || localStorage.getItem(key) === seenTag("1")) return null; } catch {}
-  return h("div",{class:"notice", role:"status", style:"display:flex;flex-wrap:wrap;align-items:center;gap:8px"},
-    h("strong",{style:"flex:1 1 180px;font-size:16px"}, "Apúntate para el fin de semana"),
-    h("a",{class:"btn small", href:"#dias"}, "Apuntarme"),
-    h("button",{class:"btn ghost small", type:"button", onclick:()=>{ try { localStorage.setItem(key, seenTag("1")); } catch {} render(); }}, "Cerrar"));
-}
 // ---- Avisos en directo: birdie, eagle, albatros u hoyo en uno en los partidos de hoy ----
 const shotSeen = new Set(); let shotPrimed = false; const shotQ = [];
 function shotEvents(){
@@ -3204,7 +3204,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261223111224";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261223174013";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
