@@ -209,7 +209,7 @@ function sixPts(g, c, upTo){                                                    
   return {tot, rows};
 }
 const medalTot = (g, p, c) => { let t = 0; for (let i = 0; i < 18; i++) t += medalOf(g, p, c, i) || 0; return t; };
-function stbHole(g, par, st){ if (g == null) return null; if (g === PICK) return 0; return Math.max(0, par + st - g + 2); }
+function stbHole(g, par, st){ if (g == null || par == null) return null; if (g === PICK) return 0; return Math.max(0, par + st - g + 2); }
 function matchStrokes(game){                                                       // dobles: 90 % de la diferencia con el de menos hcp
   const min = Math.min(...game.players.map(p => game.hcp[p])); const out = {};
   for (const p of game.players) out[p] = xr(0.9 * (game.hcp[p] - min));
@@ -336,13 +336,22 @@ const short = pid => { if (pid === GUESTS) return "Invitados"; if (isGuest(pid))
   if (S.players[pid]?.short) return String(S.players[pid].short).trim();               // nombre corto fijado a mano
   const n = pname(pid).split(/\s+/); return n.length > 1 ? n[0] + " " + n[1][0] + "." : n[0]; };
 const isLive = g => g.draw === "directo" || g.draw === "tarjeta";
+const courseOf = g => { const x = g?.xc; if (!x) return S.courses[g?.courseId];        // campo del partido; xc: campo no registrado, con sus datos dentro de la propia tarjeta {name, cr, slope, par:{hoyo:par}, si:{hoyo:índice}}
+  const arr = o => [...Array(18).keys()].map(i=>o?.[i+1] ?? null);
+  return {name:x.name, own:true, ranking:false, par:arr(x.par), si:arr(x.si), tees:[{name:"VC " + String(x.cr).replace(".", ",") + " / slope " + x.slope, cr:x.cr, slope:x.slope}]}; };
+const holeKnown = (c, i) => !c.own || (c.par[i] != null && c.si[i] != null);          // en un campo no registrado, par e índice se van metiendo hoyo a hoyo
+const plain = t => String(t).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+function sameCourses(name){                                                         // campos registrados que se llaman (casi) igual: «valderrama» → Real Club Valderrama
+  const words = t => plain(t).split(" ").filter(w=>w && !/^(r|c|g|rc|rcg|real|club|de|del|la|el|los|las|golf|campo)$/.test(w)), a = words(name); if (!a.length) return [];
+  return Object.entries(S.courses).filter(([,c])=>{ if (!courseOn(c) || !courseReady(c)) return false; const b = words(c.name); return b.length && (a.every(w=>b.includes(w)) || b.every(w=>a.includes(w))); });
+}
 const courseOn = c => c && c.enabled !== false;                                     // campo habilitado para jugar                                          // partida en directo: de incógnito
 const canSee = g => !isLive(g) || g.players.includes(myPid()) || isAdmin();     // solo la ven sus jugadores (y el administrador)
 const playHcp = (p, dv) => S.guests[p] ? xr(Number(S.guests[p].hcp) || 0) : dv?.st[p]?.D;   // invitado: el handicap que se dio al apuntarlo
 const curSeason = () => S.config?.currentSeason || null;
 const activeIds = () => Object.keys(S.players).filter(id => S.players[id].active !== false).sort((a,b)=>pname(a).localeCompare(pname(b),"es"));
 const teesOf = c => Array.isArray(c?.tees) ? c.tees.filter(t=>t && t.name && Number.isFinite(Number(t.cr)) && Number(t.slope) >= 55 && Number(t.slope) <= 155) : [];   // barras de caballeros: {name, cr, slope}
-const teeOf = (g, c) => { const ts = teesOf(c); return ts.find(t=>t.name===g.tee) || ts.find(t=>/amarill/i.test(t.name)) || null; };   // sin barras elegidas: amarillas
+const teeOf = (g, c) => { const ts = teesOf(c); return ts.find(t=>t.name===g.tee) || ts.find(t=>/amarill/i.test(t.name)) || (c?.own ? ts[0] : null) || null; };   // sin barras elegidas: amarillas
 const teeTxt = c => teesOf(c).map(t=>t.name + " " + t.cr + " " + t.slope).join("\n");
 function parseTees(txt){ const out = [];
   for (const line of txt.split(/\n/).map(x=>x.trim()).filter(Boolean)){ const m = line.match(/^(.+?)\s+(\d{2}(?:[.,]\d)?)\s+(\d{2,3})$/); if (!m) return {err:"No entiendo la línea «" + line + "». Escribe: Amarillas 71.5 136"};
@@ -415,9 +424,9 @@ function profileCharts(pid, dv){                                                
 }
 function whsInfo(pid, games, upTo){                                                      // WHS solo informativo: no cambia el handicap LPH
   const fed = Number(S.players[pid]?.fed), diffs = [];
-  for (const g of games){ if (!g.players.includes(pid)) continue; const c = S.courses[g.courseId]; if (!courseReady(c)) continue; const t = teeOf(g, c); if (!t) continue;
-    const par = c.par.reduce((a,b)=>a+b,0), hi = Number.isFinite(fed) ? fed : 54, ch = xr(hi * t.slope / 113 + (t.cr - par));
-    let ags = null; const fin = stbFin(g, pid);
+  for (const g of games){ if (!g.players.includes(pid)) continue; const c = courseOf(g); if (!courseReady(c)) continue; const t = teeOf(g, c); if (!t) continue;
+    const par = c.par.some(v=>v == null) ? 72 : c.par.reduce((a,b)=>a+b,0), hi = Number.isFinite(fed) ? fed : 54, ch = xr(hi * t.slope / 113 + (t.cr - par));
+    let ags = null; const fin = stbFin(g, pid); if (fin == null && c.par.some(v=>v == null)) continue;   // con solo el Stableford final, el par se compensa en la cuenta y da igual cuál sea
     if (fin != null) ags = par + ch + 36 - fin;
     else { const sc = g.scores?.[pid] || {}; let n = 0, sum = 0;
       for (let i = 0; i < 18; i++){ const st = strokesOn(ch, c.si[i]), ndb = c.par[i] + 2 + st, v = sc[i+1];
@@ -443,10 +452,10 @@ function derive(){
   for (const [id,p] of Object.entries(S.players)) st[id] = {hist:[...(p.seed||[])], histD:(p.seed||[]).map(()=>null), played:0, last:null, lphLine:[], lvl:[]};
   const val = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g=>g.status==="validated");
   val.sort((a,b)=> a.date.localeCompare(b.date) || (a.createdAt||0)-(b.createdAt||0) || (a.order||0)-(b.order||0));
-  const calc = {}; for (const g of val) calc[g.id] = gameCalc(g, S.courses[g.courseId]);
+  const calc = {}; for (const g of val) calc[g.id] = gameCalc(g, courseOf(g));
   // Un día computa para handicap si es en campo de ranking y juegan 4 o más (ya no hace falta que alguien haga 34)
   const days = {};
-  for (const g of val){ if (!S.courses[g.courseId]?.ranking) continue;
+  for (const g of val){ if (!courseOf(g)?.ranking) continue;
     const d = days[g.date] ||= {n:0, max:-1}; for (const p of g.players){ if (!S.players[p]) continue; d.n++; d.max = Math.max(d.max, calc[g.id].stb[p].pts); } }
   const hcpDay = d => !!(days[d] && days[d].n >= 4);
   const dayChg = {}; let curD = null, before = null;                               // cambios de handicap LPH en cada pool
@@ -456,7 +465,7 @@ function derive(){
     dayChg[curD] = ch; };
   for (const g of val){
     if (g.date !== curD){ closeDay(); curD = g.date; before = {}; for (const id of Object.keys(st)) before[id] = Dnow(id); }
-    const counts = S.courses[g.courseId]?.ranking && hcpDay(g.date);
+    const counts = courseOf(g)?.ranking && hcpDay(g.date);
     for (const p of g.players){ const s = st[p]; if (!s) continue;
       if (retOf(g, p)){ if (hasScores(g, p)) s.played++; continue; }                  // se retiró: la vuelta no cuenta para handicap ni nivel
       s.played++; s.last = calc[g.id].stb[p].pts;
@@ -478,7 +487,7 @@ const cmpB = B => (a,b) => (B[a].ratio - B[b].ratio) || (rnd(a) - rnd(b));      
 const stbBest = () => { const n = Number(S.config?.stbBest); return Number.isInteger(n) && n >= 1 && n <= 30 ? n : 5; };
 function stbAvgRank(dv, season){                                                    // media Stableford de las N mejores vueltas de la temporada
   const N = stbBest(), rounds = {};
-  for (const g of dv.val) if (g.seasonId === season && S.courses[g.courseId]?.ranking)
+  for (const g of dv.val) if (g.seasonId === season && courseOf(g)?.ranking)
     for (const p of g.players) if (S.players[p] && !retOf(g, p)) (rounds[p] ||= []).push(dv.calc[g.id].stb[p].pts);
   const all = Object.entries(rounds).map(([p,v])=>{ const best = [...v].sort((a,b)=>b-a).slice(0,N); return {p, n:v.length, used:best.length, avg: best.reduce((a,b)=>a+b,0)/best.length}; });
   const strict = all.filter(r=>r.n >= 10).length >= 10, full = strict ? all.filter(r=>r.n >= 5) : all;   // cuando 10 jugadores llegan a 10 vueltas, salen los que no tienen 5
@@ -486,7 +495,7 @@ function stbAvgRank(dv, season){                                                
   return {N, strict, rows, waiting: strict ? all.length - full.length : 0};
 }
 function seasonRank(dv, season){
-  const games = dv.val.filter(g => g.seasonId === season && S.courses[g.courseId]?.ranking);
+  const games = dv.val.filter(g => g.seasonId === season && courseOf(g)?.ranking);
   // Stableford: solo puntúan los ganadores del día: (jugadores − ganadores) ÷ ganadores
   const byDay = {}; for (const g of games) (byDay[g.date] ||= []).push(g);
   const stb = {}; const add = (p,k,v)=>{ (stb[p] ||= {pts:0, days:0, wins:0, sum:0})[k] += v; };
@@ -511,7 +520,7 @@ function seasonRank(dv, season){
 }
 function bookingRank(dv){                                                          // ranking de vagos: no se reinicia
   const today = todayStr(), book = {}, played = {};                               // solo cuentan los campos de ranking (Puerta de Hierro)
-  const rk = g => !!S.courses[g.courseId]?.ranking;
+  const rk = g => !!courseOf(g)?.ranking;
   const offDay = d => { if (S.days[d]?.noBooking) return true; const gs = Object.values(S.games).filter(g=>g.date===d); return !gs.some(g=>rk(g) && g.players.some(p=>hasScores(g, p))); };   // solo cuenta si ese día se jugó (algún partido de ranking con resultados)
   for (const g of dv.val) if (rk(g)) for (const p of g.players) if (hasScores(g, p)) (played[p] ||= new Set()).add(g.date);   // sin resultados no cuenta como jugado
   for (const s of Object.values(S.signups)) if (s.booking && s.date <= today && !offDay(s.date)) book[s.pid] = (book[s.pid]||0) + 1;
@@ -948,34 +957,66 @@ async function generate(date, pids, courseId, dv, manual, hcpSet, hcpMode, tee, 
   toast(sizes.length + " partidos generados"); return true;
 }
 
-const cardState = {open:false, pid:"", course:"", date:""};                      // tarjeta suelta, sin partido
-function cardBox(){
-  const me = myPid(); if (!canWrite || !(me || isAdmin())) return null;
-  const st = cardState, today = todayStr();
-  if (!st.open) return h("button",{class:"btn ghost", type:"button", onclick:()=>{ st.open = true; st.pid = st.pid || me || ""; st.date = st.date || today; render(); }}, "+ Tarjeta sin partido");
-  const who = isAdmin() ? h("select",{id:"cardPid"}, h("option",{value:""}, "Elige jugador"), activeIds().map(p=>h("option",{value:p}, pname(p)))) : null;
-  if (who){ who.value = st.pid; who.addEventListener("change", ()=>{ st.pid = who.value; }); }
+const OTHER = "__otro";                                                          // «Otro campo» en la lista
+const cardState = {open:false, course:"", date:"", tee:"", name:"", cr:"", slope:""};   // tarjeta suelta, sin partido
+function cardBox(){                                                                // solo para uno mismo: nadie mete aquí la tarjeta de otro
+  const me = myPid(); if (!canWrite || !me) return null;
+  const st = cardState, today = todayStr(), other = st.course === OTHER;
+  if (!st.open) return h("button",{class:"btn ghost", type:"button", onclick:()=>{ st.open = true; st.date = st.date || today; render(); }}, "+ Tarjeta sin partido");
   const cs = Object.entries(S.courses).filter(([,c])=>courseOn(c)).sort((a,b)=> (b[1].ranking?1:0)-(a[1].ranking?1:0) || a[1].name.localeCompare(b[1].name,"es"));
-  const csel = h("select",{id:"cardCourse"}, h("option",{value:""}, "Elige el campo"), cs.map(([id,c])=>h("option",{value:id, disabled:!courseReady(c)}, c.name + (courseReady(c)?"":" (falta la tarjeta)"))));
+  const csel = h("select",{id:"cardCourse"}, h("option",{value:""}, "Elige el campo"), cs.map(([id,c])=>h("option",{value:id, disabled:!courseReady(c)}, c.name + (courseReady(c)?"":" (falta la tarjeta)"))), h("option",{value:OTHER}, "Otro campo (no está en la lista)"));
   csel.value = st.course; csel.addEventListener("change", ()=>{ st.course = csel.value; st.tee = ""; render(); });
-  const cts = teesOf(S.courses[st.course]), ctsel = cts.length ? h("select",{id:"cardTee"}, h("option",{value:""}, "Elige las barras"), cts.map(t=>h("option",{value:t.name}, t.name + " (" + t.cr + " / " + t.slope + ")"))) : null;
+  const inp = (k, id, attrs) => { const e = h("input",{id, value:st[k], autocomplete:"off", ...attrs}); e.addEventListener("input", ()=>{ st[k] = e.value; }); return e; };
+  const cts = other ? [] : teesOf(S.courses[st.course]), ctsel = cts.length ? h("select",{id:"cardTee"}, h("option",{value:""}, "Elige las barras"), cts.map(t=>h("option",{value:t.name}, t.name + " (" + t.cr + " / " + t.slope + ")"))) : null;
   if (ctsel){ ctsel.value = st.tee || ""; ctsel.addEventListener("change", ()=>{ st.tee = ctsel.value; }); }
   const dt = h("input",{id:"cardDate", type:"date", value:st.date || today, max:today}); dt.addEventListener("change", ()=>{ st.date = dt.value; });
-  const go = h("button",{class:"btn", type:"button", onclick: async ()=>{
-    const p = isAdmin() ? st.pid : me; if (!p) return toast("Elige el jugador"); if (!st.course) return toast("Elige el campo");
-    const date = st.date || today; if (date > today) return toast("La fecha no puede ser futura");
-    const D = playHcp(p, lastDv); if (D == null) return toast("No tengo el handicap de " + pname(p));
+  const create = async xc => {
+    const date = st.date || today, D = playHcp(me, lastDv);
     go.disabled = true;
     const order = Math.max(0, ...Object.values(S.games).filter(g=>g.date===date).map(g=>g.order||0)) + 1;
-    const doc = {date, courseId:st.course, seasonId:curSeason(), order, players:[p], hcp:{[p]:D}, scores:{}, status:"playing", createdAt:Date.now(), createdBy: me || "admin", draw:"tarjeta", hcpMode:"lph"}; if (ctsel && st.tee) doc.tee = st.tee;
+    const doc = {date, courseId: xc ? "otro" : st.course, seasonId:curSeason(), order, players:[me], hcp:{[me]:D}, scores:{}, status:"playing", createdAt:Date.now(), createdBy: me, draw:"tarjeta", hcpMode:"lph"}; if (xc) doc.xc = xc; else if (ctsel && st.tee) doc.tee = st.tee;
     const ref = await db.collection("games").add(doc).catch(e=>{ toast(errMsg(e)); return null; });
     if (!ref){ go.disabled = false; return; }
-    st.open = false; st.course = ""; st.date = ""; openGame = ref.id || null; toast("Tarjeta creada"); render(); scrollTop0(); }}, "Crear tarjeta");
+    Object.assign(st, {open:false, course:"", date:"", tee:"", name:"", cr:"", slope:""}); if (ref.id && !S.games[ref.id]) S.games[ref.id] = doc; openGame = ref.id || null; toast("Tarjeta creada"); render(); scrollTop0(); };
+  const go = h("button",{class:"btn", type:"button", onclick: ()=>{
+    if (!st.course) return toast("Elige el campo");
+    if ((st.date || today) > today) return toast("La fecha no puede ser futura");
+    if (playHcp(me, lastDv) == null) return toast("No tengo tu handicap");
+    if (!other) return create(null);
+    const name = st.name.trim().replace(/\s+/g, " "), cr = Number(st.cr.trim().replace(",", ".")), slope = Number(st.slope.trim());
+    if (name.length < 3) return toast("Escribe el nombre del campo");
+    if (!(cr >= 55 && cr <= 85)) return toast("El valor de campo (VC) va de 55 a 85, por ejemplo 71,5");
+    if (!Number.isInteger(slope) || slope < 55 || slope > 155) return toast("El slope va de 55 a 155");
+    const mk = () => create({name, cr: Math.round(cr * 10) / 10, slope, par:{}, si:{}}), like = sameCourses(name);
+    if (!like.length) return mk();
+    const {close, show} = modal("likec");                                          // ya está registrado: se usan sus datos
+    show(h("h3",{style:"margin:0 0 6px"}, like.length > 1 ? "¿Es alguno de estos campos?" : "¿Es este campo?"), h("p",{class:"note", style:"margin:0 0 10px"}, "Ya está en la app con su par, sus índices y sus barras, así que no tienes que meterlos."),
+      h("div",{class:"stack"}, like.map(([id,c])=>h("button",{class:"btn", type:"button", onclick:()=>{ close(); st.course = id; st.tee = ""; render(); toast(teesOf(c).length ? "Elige las barras y crea la tarjeta" : "Ya puedes crear la tarjeta"); }}, c.name)),
+        h("button",{class:"btn ghost", type:"button", onclick:()=>{ close(); mk(); }}, "No, es otro campo"))); }}, "Crear tarjeta");
   return h("div",{class:"day stack"}, h("h3",{}, "Tarjeta sin partido"),
-    h("p",{class:"note"}, "Para apuntar una vuelta que no es de un partido: hoyo a hoyo o solo el Stableford final. Cuenta para el Stableford, el handicap y las medias, pero no para el match play. Se juega con el handicap de la peña."),
-    who ? h("label",{for:"cardPid"}, "Jugador", who) : null,
-    h("label",{for:"cardCourse"}, "Campo", csel), ctsel ? h("label",{for:"cardTee"}, "Barras (para el WHS)", ctsel) : null, h("label",{for:"cardDate"}, "Fecha", dt),
+    h("p",{class:"note"}, "Para apuntar una vuelta tuya que no es de un partido: hoyo a hoyo o solo el Stableford final. Se juega con tu handicap de la peña. Para el ranking Stableford y el handicap de la peña solo cuentan los campos de ranking; en los demás, cuenta para tus medias y tu WHS. No cuenta para el match play."),
+    h("label",{for:"cardCourse"}, "Campo", csel),
+    other ? [h("label",{for:"cardName"}, "Nombre del campo", inp("name", "cardName", {maxlength:"60"})),
+      h("div",{class:"grid2"}, h("label",{for:"cardCr"}, "VC (valor de campo)", inp("cr", "cardCr", {inputmode:"decimal", maxlength:"5", placeholder:"71,5"})), h("label",{for:"cardSlope"}, "Slope", inp("slope", "cardSlope", {inputmode:"numeric", maxlength:"3", placeholder:"130"}))),
+      h("p",{class:"note"}, "El VC y el slope son los de las barras desde las que juegas. El par y el índice te los pregunta en cada hoyo, al meter los golpes.")] : null,
+    ctsel ? h("label",{for:"cardTee"}, "Barras (para el WHS)", ctsel) : null, h("label",{for:"cardDate"}, "Fecha", dt),
     h("div",{class:"row"}, go, h("button",{class:"btn ghost", type:"button", onclick:()=>{ st.open = false; render(); }}, "Cancelar")));
+}
+function openHoleInfo(g, i, then){                                                  // par e índice de un hoyo en un campo no registrado; después, «then» (el teclado de golpes)
+  const {close, show} = modal("hinfo"), c = courseOf(S.games[g.id] || g), old = c.si[i]; let par = c.par[i], si = old;
+  const btn = (n, on, dis, fn, lab) => h("button",{type:"button", class: on ? "btn" : "btn ghost", disabled:dis, "aria-pressed": on ? "true" : "false", "aria-label":lab, style:"padding:0;min-height:46px;font-size:19px;font-weight:700", onclick:fn}, n);
+  const save = () => { if (par == null) return toast("Elige el par"); if (si == null) return toast("Elige el índice");
+    const patch = {xc:{par:{[i+1]:par}, si:{[i+1]:si}}}, j = c.si.findIndex((v,k)=>k !== i && v === si);
+    if (j >= 0) patch.xc.si[j+1] = old;                                              // ese índice era de otro hoyo: se intercambian
+    const cur = S.games[g.id]; if (cur) S.games[g.id] = deepMerge(structuredClone(cur), patch);
+    queueUpdate("games/"+g.id, structuredClone(patch)); close(); render(); then?.(); if (j >= 0) toast("El hoyo " + (j+1) + " pasa a tener el índice " + old); };
+  const draw = () => show(h("div",{class:"spread", style:"margin-bottom:10px"}, h("h3",{style:"margin:0"}, "Hoyo " + (i+1)), h("button",{class:"btn ghost small", type:"button", onclick:close}, "Cerrar")),
+    h("div",{style:"font-weight:700;margin-bottom:4px"}, "Par"), h("div",{style:"display:grid;grid-template-columns:repeat(4,1fr);gap:6px"}, [3,4,5,6].map(n=>btn(n, par === n, false, ()=>{ par = n; draw(); }, "Par " + n))),
+    h("div",{style:"font-weight:700;margin:12px 0 4px"}, "Índice"), h("div",{style:"display:grid;grid-template-columns:repeat(6,1fr);gap:6px"}, [...Array(18).keys()].map(k=>{ const n = k + 1, j = c.si.findIndex((v,q)=>q !== i && v === n);
+      return btn(n, si === n, j >= 0 && old == null, ()=>{ si = n; draw(); }, "Índice " + n + (j >= 0 ? ", ya puesto en el hoyo " + (j+1) : "")); })),
+    c.si.some((v,q)=>q !== i && v != null) ? h("p",{class:"note", style:"margin:8px 0 0"}, old == null ? "En gris, los índices que ya has puesto en otros hoyos." : "Si eliges el índice de otro hoyo, se intercambian.") : null,
+    h("button",{class:"btn", type:"button", style:"width:100%;margin-top:14px", onclick:save}, then ? "Seguir con los golpes" : "Guardar"));
+  draw();
 }
 const inputMode = "kp";                                                            // los golpes se meten siempre con el teclado de números   // cómo meter golpes: +/− o teclado
 function openKeypad(title, cur, onSet, holeN){                                            // teclado de números, X e Intro
@@ -1003,7 +1044,7 @@ function nameVp(g, p, calc){ const v = vsPar(g, p, calc);
 const seeBets = g => g.players.includes(myPid()) || isAdmin();                    // las cuentas y apuestas de un partido solo las ven sus jugadores (y el administrador)
 function openGameCard(g, calc, who, noMoney){                                                   // tarjeta de un partido con todos sus jugadores, en ventana
   document.getElementById("gcard")?.remove();
-  const c = S.courses[g.courseId]; calc = calc || gameCalc(g, c);
+  const c = courseOf(g); calc = calc || gameCalc(g, c);
   const close = () => wrap.remove(), ps = g.players, body = [];
   if (!courseReady(c)) body.push(h("p",{class:"note"}, "A este campo le falta la tarjeta."));
   else {
@@ -1024,7 +1065,7 @@ function openGameCard(g, calc, who, noMoney){                                   
       calc.doubles ? [h("h3",{style:"margin:12px 0 0"}, "Dobles mejor bola"), matchLine(calc.doubles.T1.map(short).join(" y "), calc.doubles.T2.map(short).join(" y "), calc.doubles, null)] : null,
       (()=>{ const bt = noMoney || !seeBets(g) ? null : betTotals(g, calc); if (!bt) return null;     // cuentas de las apuestas de ese partido
         return [h("h3",{style:"margin:12px 0 0"}, "Cuentas"), h("table",{class:"stbh"}, h("tbody",{}, [...ps].sort((a,b)=>bt[b]-bt[a]).map(p=>h("tr",{}, h("td",{}, pname(p)),
-          h("td",{class:"pts", style:"color:" + (bt[p] > 0 ? "var(--good)" : bt[p] < 0 ? "var(--bad)" : "inherit")}, fmtEur(bt[p])))))), moneyChart(g, S.courses[g.courseId], who)]; })(),
+          h("td",{class:"pts", style:"color:" + (bt[p] > 0 ? "var(--good)" : bt[p] < 0 ? "var(--bad)" : "inherit")}, fmtEur(bt[p])))))), moneyChart(g, courseOf(g), who)]; })(),
       h("p",{class:"note"}, "En cada casilla: golpes y, debajo, puntos Stableford. Una X cuenta en el total como doble bogey más los golpes que recibe en ese hoyo."));
   }
   const box = h("div",{class:"kp-box pc-box", role:"dialog", "aria-label":"Tarjeta del partido"},
@@ -1041,7 +1082,7 @@ function openGameCard(g, calc, who, noMoney){                                   
 }
 function openPlayerCard(g, p, calc){                                                 // tarjeta de un jugador en una vuelta (solo él), en ventana
   document.getElementById("pcard")?.remove();
-  const c = S.courses[g.courseId]; calc = calc || gameCalc(g, c);
+  const c = courseOf(g); calc = calc || gameCalc(g, c);
   const close = () => wrap.remove();
   const body = [];
   if (stbFin(g, p) != null) body.push(h("p",{class:"note"}, "Solo se metió el resultado final: ", h("b",{}, stbFin(g, p) + " pts"), "."));
@@ -1194,15 +1235,15 @@ function viewPartida(){
   const me = myPid(), today = todayStr();
   if (openGame && S.games[openGame] && canSee(S.games[openGame])) return scorecard({id:openGame, ...S.games[openGame]});
   openGame = null;
-  const open = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g => g.date === today && canSee(g))   // solo los de hoy
+  const open = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g => canSee(g) && (g.date === today || (g.draw === "tarjeta" && g.status === "playing" && g.players.includes(me))))   // solo los de hoy, y mis tarjetas sin partido de otros días que estén a medias
     .sort((a,b)=> (b.players.includes(me)?1:0)-(a.players.includes(me)?1:0) || b.date.localeCompare(a.date) || byTee(a, b));
   const live = h("div",{class:"stack"}, h("button",{class:"btn", type:"button", onclick:()=>{ location.hash = "#dias"; }}, "Apuntarme otro día"), liveBox(), cardBox());   // abajo: apuntarse, partido en directo y tarjeta suelta
   if (!open.length) return card("Partidos de hoy", null, h("p",{class:"empty"}, "Hoy no hay partidos. El día del partido, cualquier jugador apuntado puede generarlos desde Apuntarse, o crear aquí un partido en directo."), live);
   return card("Partidos de hoy", "Toca un partido para meter los resultados hoyo a hoyo.",
     h("div",{class:"stack"}, open.map(g=>{
-      const c = S.courses[g.courseId], calc = gameCalc(g, c);
+      const c = courseOf(g), calc = gameCalc(g, c);
       return h("button",{class:"day", type:"button", style:"text-align:left;cursor:pointer;background:var(--card);color:var(--fg);font:inherit", onclick:()=>{ openGame = g.id; render(); scrollTop0(); }},
-        h("div",{class:"spread"}, h("h3",{}, (g.draw === "tarjeta" ? "Tarjeta" : "Partido " + g.order) + " · " + (c?.name || "Campo")), statusChip(g)),
+        h("div",{class:"spread"}, h("h3",{}, (g.draw === "tarjeta" ? "Tarjeta" : "Partido " + g.order) + " · " + (c?.name || "Campo") + (g.date !== today ? " · " + fmtDate(g.date) : "")), statusChip(g)),
         h("div",{class:"names", style:"color:var(--fg);font-size:17px"}, g.players.map((p,i)=>[i ? " · " : "", h("b",{}, short(p))])),
         g.players.includes(me) ? h("span",{class:"chip flag", style:"align-self:flex-start"},"Tu partido") : null);
     })), (()=>{ const mg = open.find(g=>g.players.includes(me) && g.status === "playing" && !isLive(g)); return mg ? sideCard(mg, me) : null; })(), h("div",{style:"margin-top:12px"}, live));
@@ -1223,7 +1264,7 @@ const started = g => Object.values(g.scores||{}).some(s=>s && Object.keys(s).len
 const canEditGame = g => canWrite && g.status === "playing" && (g.players.includes(myPid()) || isAdmin());
 const gameOfDay = (d, p) => { const e = Object.entries(S.games).find(([,x])=>x.date===d && !isLive(x) && x.status==="playing" && x.players.includes(p)); return e ? {id:e[0], ...e[1]} : null; };
 function hcpFor(g, p){                                                              // handicap de quien entra, con el mismo sistema con el que se generó el partido
-  if (g.hcpMode === "slope"){ const c = S.courses[g.courseId]; return slopeHcp(p, c, teeOf(g, c)); }
+  if (g.hcpMode === "slope"){ const c = courseOf(g); return slopeHcp(p, c, teeOf(g, c)); }
   if (g.hcpMode === "fed" && !S.guests[p]){ const f = S.players[p]?.fed; return f == null || f === "" || isNaN(Number(f)) ? null : xr(Number(f)); }
   return playHcp(p, lastDv);
 }
@@ -1405,7 +1446,7 @@ function openBetsWizard(g, after){                                              
   const prices = () => { const dOn = st.mode === "ambos" || st.mode === "dobles", iOn = st.mode === "ambos" || st.mode === "indiv";
     const di = dOn ? h("input",{id:"bw-dbl", type:"number", inputmode:"decimal", min:"0", step:"1", value: st.dbl || "", placeholder:"€", style:"max-width:120px"}) : null;
     const ii = iOn ? h("input",{id:"bw-ind", type:"number", inputmode:"decimal", min:"0", step:"1", value: st.ind || "", placeholder:"€", style:"max-width:120px"}) : null;
-    const prs = iOn ? gameCalc({...g, ...mpPatch(st.mode), teams: st.teams}, S.courses[g.courseId]).pairs : [];   // cada individual puede tener su propia tarifa
+    const prs = iOn ? gameCalc({...g, ...mpPatch(st.mode), teams: st.teams}, courseOf(g)).pairs : [];   // cada individual puede tener su propia tarifa
     st.own ||= Object.fromEntries(Object.entries(g.betPrice || {}).filter(([k,v])=>k !== "dobles" && Number(v) > 0));
     const own = {}; for (const m of prs) own[m.key] = h("input",{type:"number", inputmode:"decimal", min:"0", step:"1", value: st.own[m.key] || "", placeholder:"general", "aria-label":"Tarifa " + short(m.A) + " – " + short(m.B), style:"max-width:100px"});
     show(head("Tarifas del match play", ()=>run(cur)), h("p",{class:"note", style:"margin:0 0 10px"}, "Cada press vale la mitad. Puedes dejar una casilla vacía si no se apuesta dinero."),
@@ -1452,7 +1493,7 @@ function openBetsWizard(g, after){                                              
   run(0);
 }
 function scorecard(g){
-  const c = S.courses[g.courseId], me = myPid();
+  const c = courseOf(g), me = myPid();
   const editable = g.status !== "validated" && canWrite && (g.players.includes(me) || isAdmin());
   const calc = gameCalc(g, c), sb = seeBets(g);
   const ord = holeOrder(g);                                                        // orden de juego (se puede salir por otro hoyo que el 1)
@@ -1539,7 +1580,7 @@ function scorecard(g){
           if (six) out.unshift(six);
           return out; })())),
       editable && inputMode === "kp" ? h("button",{type:"button", class:"kp-box-btn", "aria-label":"Meter golpes de " + pname(p),
-          onclick:()=>{ const kp = ()=>openKeypad(short(p), v==null ? "" : v===PICK ? "X" : String(v), nv=>set(nv), hole+1); if (needTeams) openBetsWizard(g, kp); else kp(); }}, v==null ? "" : v===PICK ? "X" : v)
+          onclick:()=>{ const kp = ()=>openKeypad(short(p), v==null ? "" : v===PICK ? "X" : String(v), nv=>set(nv), hole+1); if (needTeams) openBetsWizard(g, kp); else if (!holeKnown(c, hole)) openHoleInfo(g, hole, kp); else kp(); }}, v==null ? "" : v===PICK ? "X" : v)
       : editable ? h("div",{class:"stepper"},
         h("button",{type:"button","aria-label":"Un golpe menos a "+pname(p), onclick:()=> set(v==null||v===PICK ? c.par[hole]-1 : Math.max(1, v-1))}, "−"),
         h("span",{class:"val","aria-live":"polite", style: v==null ? "color:var(--muted)" : null, title: v==null ? "Par del hoyo, se guarda al pasar al siguiente" : null}, v==null ? c.par[hole] : v===PICK ? "X" : v),
@@ -1550,7 +1591,7 @@ function scorecard(g){
   if (editable && g.status === "playing" && !started(g) && g.startHole == null) out.push(card("¿Por qué hoyo salís?", "Elígelo antes de meter el primer resultado. El match play y los presses se cuentan desde ese hoyo.", startPick(g)));   // obligatorio: así no se olvida
   else out.push(card(null, null,
     h("div",{class:"hole-head"}, h("div",{class:"n"}, "Hoyo " + (hole+1)),
-      h("div",{class:"meta"}, c.name + " · Par " + c.par[hole] + " · Índice " + c.si[hole] + (startOf(g) !== 1 ? " · Salida por el " + startOf(g) : ""))),
+      h("div",{class:"meta"}, c.name + (holeKnown(c, hole) ? " · Par " + c.par[hole] + " · Índice " + c.si[hole] : " · Par e índice sin poner") + (startOf(g) !== 1 ? " · Salida por el " + startOf(g) : ""))),
     (()=>{ const ms = [...(calc.doubles ? [{key:"dobles", lab:"El dobles"}] : []), ...calc.pairs.map(m=>({key:m.key, lab:"El partido " + short(m.A) + " – " + short(m.B)}))];   // halved: partidos empatados de mutuo acuerdo en este hoyo
       const done = ms.filter(x=>g.halved?.[x.key]?.[hole+1]);
       const msg = done.length ? h("div",{class:"warn-box", style:"margin:0 0 8px;padding:8px 10px;font-weight:700"}, done.map(x=>h("div",{}, x.lab + (x.key === "dobles" ? " se ha empatado" : " está empatado") + " en este hoyo (halved)."))) : null;
@@ -1585,6 +1626,7 @@ function scorecard(g){
                 close(); write(()=>db.doc("games/"+g.id).update({gimme:patch}), "Putt dado guardado"); }}, "Guardar") : null)); };
         draw(); }}, "Dar putt") : null;
       return msg || msg2 || btn ? h("div",{}, msg, msg2, btn ? h("div",{style:"display:flex;justify-content:flex-end"}, btn2, btn) : null) : null; })(),   // en verde, encima de la columna de golpes
+    c.own && editable && g.status === "playing" ? h("button",{class:"btn ghost small", type:"button", style:"margin:0 0 8px", onclick:()=>openHoleInfo(g, hole)}, holeKnown(c, hole) ? "Cambiar par e índice" : "Poner par e índice") : null,
     editable && g.status === "playing" && !Object.values(g.retired || {}).some(Boolean) ? h("div",{class:"row", style:"align-items:center;gap:8px;margin:0 0 8px"}, h("span",{class:"note"}, "Salida por el hoyo " + startOf(g)),   // se puede corregir mientras se juega
       h("button",{class:"btn ghost small", type:"button", onclick:()=>openStart(g)}, "Cambiar salida")) : null,
     h("div",{}, rows),
@@ -1637,7 +1679,7 @@ function scorecard(g){
   const outIndiv = g.players.filter(p=>g.noIndivP?.[p]);
   const afterEntry = out.length;                                                   // los botones van justo debajo de meter los puntos
   { const shareTxt = () => {                                                       // tarjeta en texto, para pasarla a otra app (p. ej. GameBook)
-      const L = ["LPH Golf · " + c.name + " · " + fmtDate(g.date), "Par:    " + c.par.slice(0,9).join(" ") + " | " + c.par.slice(9).join(" ")];
+      const L = ["LPH Golf · " + c.name + " · " + fmtDate(g.date), "Par:    " + c.par.slice(0,9).map(v=>v ?? "-").join(" ") + " | " + c.par.slice(9).map(v=>v ?? "-").join(" ")];
       for (const p of g.players){ const sc = [...Array(18).keys()].map(i=>{ const v = g.scores?.[p]?.[i+1]; return v == null ? "-" : v === PICK ? "X" : String(v); });
         const md = [...Array(18).keys()].map(i=>medalOf(g, p, c, i) || 0), sum = a => a.reduce((t,v)=>t+v, 0);
         L.push("", pname(p) + " (hcp " + fmtH(g.hcp[p]) + ")" + (stbFin(g,p) != null ? ": solo Stableford final " + stbFin(g,p) + " pts" : retOf(g,p) ? ", " + retTxt(g,p) : ""));
@@ -1686,7 +1728,7 @@ function scorecard(g){
       return h("div",{class:"spread", style:"gap:8px"}, h("span",{}, pname(p), g.hcpEdited?.[p] ? h("span",{class:"note"}, " (cambiado a mano)") : null), inp); });
     return card("Handicap de este partido", "Cámbialo si alguien juega con otro handicap. Solo afecta a este partido: se recalculan sus puntos, golpes y match play.", h("div",{class:"stack"}, rows));
   })());
-  if (editable && g.status === "playing" && !started(g)) out.push(changePlayers(g));   // solo antes de empezar
+  if (editable && g.status === "playing" && !started(g) && g.draw !== "tarjeta") out.push(changePlayers(g));   // solo antes de empezar
   const act = h("div",{class:"row"});
   if (editable){
     if (g.status === "playing" && !isLive(g) && !started(g)) act.append(h("button",{class:"btn ghost", type:"button", onclick:()=>openDrop(g)}, "Dar de baja o sustituir"));
@@ -1771,7 +1813,7 @@ function poolCard(g){
   if (pin) pin.addEventListener("change", ()=>{ const f = firstPct(pin.value); pin.value = f;
     write(()=>db.doc("pools/"+poolKey(g.date,g.courseId)).set({...(S.pools?.[poolKey(g.date,g.courseId)] || S.pools?.[poolKey(g.date,"")] || {}), date:g.date, courseId:g.courseId, first: f, by: me || "admin", at: Date.now()}), f === 100 ? "Todo el bote para el primero" : "Reparto " + f + " % / " + (100 - f) + " %"); });
   const ord = Object.keys(P.pts).sort((a,b)=>P.pts[b]-P.pts[a]).slice(0, 3);
-  return card("Pool del día", "Entre los " + P.N + " jugadores de hoy en " + S.courses[g.courseId].name + ". Cada uno paga la tarifa. " + (P.first === 100 ? "El ganador (o los ganadores, a partes iguales) se lo lleva todo." : "El primero se lleva el " + P.first + " % y el segundo el " + (100 - P.first) + " %. Si empatan varios en el primero se reparten todo; si empatan en el segundo, se reparten su parte.") + " No entra en las cuentas del partido, solo en Pérdidas y ganancias del perfil.",
+  return card("Pool del día", "Entre los " + P.N + " jugadores de hoy en " + courseOf(g).name + ". Cada uno paga la tarifa. " + (P.first === 100 ? "El ganador (o los ganadores, a partes iguales) se lo lleva todo." : "El primero se lleva el " + P.first + " % y el segundo el " + (100 - P.first) + " %. Si empatan varios en el primero se reparten todo; si empatan en el segundo, se reparten su parte.") + " No entra en las cuentas del partido, solo en Pérdidas y ganancias del perfil.",
     inp ? h("label",{style:"flex-direction:row;align-items:center;gap:8px"}, h("span",{class:"note"}, "Tarifa por jugador (€)"), inp) : h("p",{class:"note"}, P.fee ? "Tarifa: " + P.fee + " € por jugador" : "Todavía no hay tarifa"),
     pin ? pctLabel(pin) : null,
     P.fee ? h("p",{style:"margin:8px 0 0;font-weight:700"}, "Bote: " + fmtEur(P.pot).replace("+","") + ". " + (P.done ? "Gana " : "Va ganando ") + P.win.map(short).join(" y ") + " (" + P.pts[P.win[0]] + " pts)" + (P.fee ? ": " + fmtEur(P.money[P.win[0]]) + (P.win.length > 1 ? " cada uno" : "") + " neto, ya descontada su tarifa" : "") + "." + (P.sec.length ? " Segundo" + (P.sec.length > 1 ? "s " : " ") + P.sec.map(short).join(" y ") + " (" + P.pts[P.sec[0]] + " pts): " + fmtEur(P.money[P.sec[0]]) + (P.sec.length > 1 ? " cada uno" : "") + " neto." : "")) : null,
@@ -1920,7 +1962,7 @@ function viewRanking(dv){
   if (rankTab === "dia"){                                                          // clasificación del día en vivo
     const today = todayStr();
     const gs = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g=>g.date===today && !isLive(g));   // las de directo no salen
-    const rows = gs.flatMap(g=>{ const c = gameCalc(g, S.courses[g.courseId]); return g.players.filter(p=>S.players[p]).map(p=>({p, g, pts:c.stb[p].pts, holes:c.stb[p].holes})); })
+    const rows = gs.flatMap(g=>{ const c = gameCalc(g, courseOf(g)); return g.players.filter(p=>S.players[p]).map(p=>({p, g, pts:c.stb[p].pts, holes:c.stb[p].holes})); })
       .map(r=>({...r, rel: 2*r.holes - r.pts}))                                // contra el campo: negativo = mejor que su handicap
       .sort((a,b)=> (b.holes?1:0)-(a.holes?1:0) || (retOf(a.g,a.p)?1:0)-(retOf(b.g,b.p)?1:0) || a.rel-b.rel || b.pts-a.pts || (a.g.hcp[a.p]-b.g.hcp[b.p]) || (rnd(a.p)-rnd(b.p)));
     const diff = r => { if (!r.holes) return "sin empezar"; const d = r.rel; return d === 0 ? "0" : (d > 0 ? "+" + d : "−" + Math.abs(d)); };
@@ -2029,7 +2071,7 @@ function dayPdf(d, rows, diff){                                                 
   toast("PDF de la clasificación generado");
 }
 function gamePdf(g){                                                               // PDF del partido: tarjeta (ida y vuelta), minipool, resumen de match play, cuentas y gráfico; números muy grandes
-  const c = S.courses[g.courseId], calc = gameCalc(g, c), W = 842, H = 595, M = 24;
+  const c = courseOf(g), calc = gameCalc(g, c), W = 842, H = 595, M = 24;
   const enc = t => String(t).normalize("NFC").replace(/−/g, "-").replace(/€/g, "\x80").replace(/–/g, "\x96").replace(/[^\x20-\xff]/g, "?").replace(/[\\()]/g, m=>"\\" + m);
   const CW = {" ":.278, ",":.278, ".":.278, "-":.333, "+":.584, "€":.556, "(":.333, ")":.333, "–":.556, "i":.278, "l":.278, "j":.278, "t":.333, "f":.333, "r":.389, "I":.278, "m":.889, "w":.778, "M":.833, "W":.944};
   const tw = (t, s) => [...String(t)].reduce((a, ch) => a + (CW[ch] ?? (/[0-9]/.test(ch) ? .556 : /[A-Z]/.test(ch) ? .72 : .6)), 0) * s;   // ancho del texto en Helvetica negrita
@@ -2272,7 +2314,7 @@ function viewPerfil(dv){
     const rows = dv.val.filter(g=>g.players.includes(pid) && g.players.length > 1).sort((a,b)=>b.date.localeCompare(a.date) || (b.order||0)-(a.order||0));
     return card("Partidos jugados", null, btn, rows.length ? [h("p",{class:"note"}, "Toca un partido para ver la tarjeta con todos los jugadores y sus cuentas. Debajo de los puntos, lo que se ganó o perdió en euros."),
       h("table",{class:"stbh"}, h("tbody",{}, rows.map(g=>h("tr",{class: canSee(g) ? "go" : "", title: canSee(g) ? "Ver la tarjeta" : null, onclick: canSee(g) ? ()=>openGameCard(g, dv.calc[g.id], pid) : null},
-        h("td",{}, h("b",{}, fmtDate(g.date)), h("br"), h("span",{class:"note"}, S.courses[g.courseId]?.name || "Campo")),
+        h("td",{}, h("b",{}, fmtDate(g.date)), h("br"), h("span",{class:"note"}, courseOf(g)?.name || "Campo")),
         h("td",{}, "con " + g.players.filter(x=>x!==pid).map(short).join(", ")),
         h("td",{class:"pts"}, (dv.calc[g.id]?.stb[pid]?.pts ?? "–") + " pts", (()=>{ const bt = betTotals(g, dv.calc[g.id]); return bt ? h("div",{style:"font-size:14px;color:" + (bt[pid] > 0 ? "var(--good)" : bt[pid] < 0 ? "var(--bad)" : "var(--muted)")}, fmtEur(bt[pid])) : null; })())))))]
       : h("p",{class:"empty"}, "Todavía no hay partidos terminados."));
@@ -2280,7 +2322,7 @@ function viewPerfil(dv){
   out.push((()=>{                                                                  // vueltas Stableford de la temporada; en rojo las que cuentan para la media
     const N = stbBest(), btn = h("button",{class:"btn" + (stbHistOpen ? " ghost" : ""), type:"button", "aria-expanded": stbHistOpen ? "true" : "false", onclick:()=>{ stbHistOpen = !stbHistOpen; render(); }}, stbHistOpen ? "Ocultar resultados" : "Ver resultados Stableford");
     if (!stbHistOpen) return card("Resultados Stableford de esta temporada", null, btn);
-    const rows = dv.val.filter(g=>g.seasonId===curSeason() && g.players.includes(pid)).map(g=>({g, d:g.date, c:S.courses[g.courseId], pts:dv.calc[g.id].stb[pid].pts, ok:!!S.courses[g.courseId]?.ranking && !retOf(g, pid)}));
+    const rows = dv.val.filter(g=>g.seasonId===curSeason() && g.players.includes(pid)).map(g=>({g, d:g.date, c:courseOf(g), pts:dv.calc[g.id].stb[pid].pts, ok:!!courseOf(g)?.ranking && !retOf(g, pid)}));
     const used = new Set(rows.filter(r=>r.ok).sort((a,b)=>b.pts-a.pts || a.d.localeCompare(b.d)).slice(0,N).map(r=>r.g.id));
     const avg = used.size ? rows.filter(r=>used.has(r.g.id)).reduce((t,r)=>t+r.pts,0)/used.size : null;
     rows.sort((a,b)=>b.d.localeCompare(a.d) || (b.g.order||0)-(a.g.order||0));
@@ -2293,15 +2335,15 @@ function viewPerfil(dv){
   out.push((()=>{                                                                  // media de golpes por hoyo (X = doble bogey sin golpe, triple con golpe)
     const btn = h("button",{class:"btn" + (holeAvgOpen ? " ghost" : ""), type:"button", "aria-expanded": holeAvgOpen ? "true" : "false", onclick:()=>{ holeAvgOpen = !holeAvgOpen; render(); }}, holeAvgOpen ? "Ocultar media por hoyo" : "Ver media de golpes por hoyo");
     if (!holeAvgOpen) return card("Media de golpes por hoyo", null, btn);
-    const by = {};                                                                   // vueltas por campo, de más antigua a más reciente
-    for (const g of dv.val){ if (!g.players.includes(pid) || stbFin(g, pid) != null) continue; const c = S.courses[g.courseId]; if (!courseReady(c)) continue;
+    const by = {}, cs = {};                                                           // vueltas por campo, de más antigua a más reciente
+    for (const g of dv.val){ if (!g.players.includes(pid) || stbFin(g, pid) != null) continue; const c = courseOf(g); if (!courseReady(c)) continue;
       const r = []; for (let i = 0; i < 18; i++){ const v = g.scores?.[pid]?.[i+1];
         r.push(v == null ? null : v === PICK ? xMedal(g, pid, c, i) : v); }
-      if (r.some(v=>v!=null)) (by[g.courseId] ||= []).push(r); }
+      if (r.some(v=>v!=null)) { const k = g.xc ? "x:" + plain(c.name) : g.courseId; (by[k] ||= []).push(r); cs[k] = c; } }
     const ids = Object.keys(by).sort((x,y)=>by[y].length - by[x].length);
     if (!ids.length) return card("Media de golpes por hoyo", null, btn, h("p",{class:"empty"}, "Todavía no hay vueltas terminadas apuntadas hoyo a hoyo."));
-    const cid = ids.includes(holeAvgCourse) ? holeAvgCourse : ids[0], c = S.courses[cid], R = by[cid];
-    const sel = ids.length > 1 ? h("label",{for:"havg"}, "Campo", h("select",{id:"havg", onchange:e=>{ holeAvgCourse = e.target.value; render(); }}, ids.map(id=>h("option",{value:id, selected:id===cid}, S.courses[id].name + " (" + by[id].length + ")")))) : null;
+    const cid = ids.includes(holeAvgCourse) ? holeAvgCourse : ids[0], c = cs[cid], R = by[cid];
+    const sel = ids.length > 1 ? h("label",{for:"havg"}, "Campo", h("select",{id:"havg", onchange:e=>{ holeAvgCourse = e.target.value; render(); }}, ids.map(id=>h("option",{value:id, selected:id===cid}, cs[id].name + " (" + by[id].length + ")")))) : null;
     const sets = [R.slice(-10), R.slice(-20), R];
     const avg = (rs, i) => { const v = rs.map(r=>r[i]).filter(x=>x!=null); return v.length ? v.reduce((a,b)=>a+b,0)/v.length : null; };
     const tot = rs => { let t = 0; for (let i = 0; i < 18; i++){ const m = avg(rs, i); if (m == null) return null; t += m; } return t; };
@@ -2318,7 +2360,7 @@ function viewPerfil(dv){
     const btn = h("button",{class:"btn" + (parAvgOpen ? " ghost" : ""), type:"button", "aria-expanded": parAvgOpen ? "true" : "false", onclick:()=>{ parAvgOpen = !parAvgOpen; render(); }}, parAvgOpen ? "Ocultar media en pares 3, 4 y 5" : "Ver media en pares 3, 4 y 5");
     if (!parAvgOpen) return card("Media en pares 3, 4 y 5", null, btn);
     const R = [];                                                                  // por vuelta: golpes en cada hoyo con su par
-    for (const g of dv.val){ if (!g.players.includes(pid) || stbFin(g, pid) != null) continue; const c = S.courses[g.courseId]; if (!courseReady(c)) continue;
+    for (const g of dv.val){ if (!g.players.includes(pid) || stbFin(g, pid) != null) continue; const c = courseOf(g); if (!courseReady(c)) continue;
       const r = []; for (let i = 0; i < 18; i++){ const v = g.scores?.[pid]?.[i+1]; if (v == null) continue;
         r.push({par:c.par[i], sc: v === PICK ? xMedal(g, pid, c, i) : v}); }
       if (r.length) R.push(r); }
@@ -2617,7 +2659,7 @@ function weekendNag(){                                                          
 const shotSeen = new Set(); let shotPrimed = false; const shotQ = [];
 function shotEvents(){
   const out = {}, today = todayStr();
-  for (const [id,g] of Object.entries(S.games)){ if (g.date !== today || g.draw === "directo") continue; const c = S.courses[g.courseId];   // los partidos en directo no avisan if (!courseReady(c)) continue;
+  for (const [id,g] of Object.entries(S.games)){ if (g.date !== today || g.draw === "directo") continue; const c = courseOf(g);   // los partidos en directo no avisan if (!courseReady(c)) continue;
     for (const p of g.players) for (let i = 1; i <= 18; i++){ const v = g.scores?.[p]?.[i]; if (v == null || v === PICK) continue;
       const d = c.par[i-1] - v; if (d < 1) continue;
       const what = v === 1 ? "un hoyo en uno" : d === 1 ? "un birdie" : d === 2 ? "un eagle" : "un albatros";
@@ -2964,9 +3006,9 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; });
   render();
 }
-const APP_VER = "v20261222195500";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261223035049";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
-  if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart")) location.reload(); } catch {} }
+  if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
 setInterval(checkVersion, 10*60000);
 let seenAt = 0, seenOn = false;                                                                     // último uso de la app (lo ve el administrador)
