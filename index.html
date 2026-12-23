@@ -1367,7 +1367,7 @@ function poolNews(dv){                                                          
           h("b",{}, pname(id)), (b < a ? " baja " : " sube ") + pts(Math.abs(b - a)) + " (" + fmtH(a) + " → " + fmtH(b) + ")"))) : "no hay cambios de handicap.",
         (l => l.length ? h("div",{style:"margin-top:8px"}, h("b",{}, "Líderes" + leaderSeason(dv, L) + ":"), h("ul",{style:"margin:6px 0 0;padding-left:20px"}, l)) : null)(leaderNews(dv, L)));
 }
-const partidaNews = dv => [weekendNag(), avisoCard(), poolNews(dv), analysisNag(dv)];              // todos los avisos, debajo de los partidos
+const partidaNews = dv => [weekendNag(), avisoCard(), analysisNag(dv), poolNews(dv)];              // todos los avisos, debajo de los partidos; el de la pool, siempre el último
 function viewPartida(dv){
   const me = myPid(), today = todayStr();
   if (openGame && S.games[openGame] && canSee(S.games[openGame])) return scorecard({id:openGame, ...S.games[openGame]});
@@ -3147,7 +3147,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; });
   render();
 }
-const APP_VER = "v20261223073500";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261223073800";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
