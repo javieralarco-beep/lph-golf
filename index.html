@@ -558,7 +558,7 @@ function analysisCard(pid, dv){
   const were = n => (n === 1 ? "ha sido " : "han sido ") + n;
   const l10 = A.rounds.slice(-10).map(x=>x.v), m10 = meanOf(l10), p10 = hasF ? pctTxt(normCdf((fed - m10) / Math.max(sdOf(l10), 0.5))) : null;   // lo mismo, solo con las 10 últimas
   const q10 = hasF ? Math.round(100 * normCdf((fed - m10) / Math.max(sdOf(l10), 0.5))) : null, yo = pid === myPid();   // tendencia del handicap federado según el percentil de las 10 últimas
-  const trend = !hasF ? null : q10 < 10 ? (yo ? "Tu" : "Su") + " tendencia es claramente a subir de handicap federación."
+  const trend = !hasF ? null : q10 < 10 ? (yo ? "Deberías jugar campeonatos para subir tu" : "Debería jugar campeonatos para subir su") + " handicap."
     : q10 < 17 ? "Es probable que " + (yo ? "subas" : "suba") + " de handicap federación."
     : q10 <= 25 ? (yo ? "Tu" : "Su") + " handicap federación parece que va a estar estable."
     : (yo ? "Deberías" : "Debería") + " jugar campeonatos para bajar el handicap.";
@@ -3323,7 +3323,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261224103230";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261224103337";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
