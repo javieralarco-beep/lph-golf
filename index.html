@@ -555,10 +555,13 @@ function analysisCard(pid, dv){
   const cols = ["var(--s1)","var(--s2)","var(--s3)"], within = A.rounds.filter(x=>Math.abs(x.v - A.mean) <= A.sd).length;
   const fed = S.players[pid].fed == null || S.players[pid].fed === "" ? NaN : Number(S.players[pid].fed), hasF = Number.isFinite(fed), p = hasF ? pctTxt(normCdf((fed - A.mean) / Math.max(A.sd, 0.5))) : null;   // percentil del handicap federado en la campana
   const nF = hasF ? A.rounds.filter(x=>x.v <= fed + 1e-9).length : 0;
+  const were = n => (n === 1 ? "ha sido " : "han sido ") + n;
+  const l10 = A.rounds.slice(-10).map(x=>x.v), m10 = meanOf(l10), p10 = hasF ? pctTxt(normCdf((fed - m10) / Math.max(sdOf(l10), 0.5))) : null;   // lo mismo, solo con las 10 últimas
   const name = s => { const a = fmtMon(s.from), b = fmtMon(s.to); return (a === b ? a : a + " a " + b) + " (" + s.n + ")"; };
   return card(T, null, h("div",{class:"grid2"}, stat(fmt1(A.mean), "Nivel medio"), stat(fmt1(A.sd), "Desviación típica"), stat(A.n, "Vueltas (máx. " + AN_MAX + ")")),
     bellChart("Campana de Gauss", [{mean:A.mean, sd:A.sd, color:"var(--s1)", fill:true, label:"Media " + fmt1(A.mean)}], A.rounds.map(x=>x.v), "Cada punto es una vuelta. En la zona sombreada, de " + fmt1(A.mean - A.sd) + " a " + fmt1(A.mean + A.sd) + ", están " + within + " de las " + A.n + ". Más a la izquierda es mejor.", hasF ? {v:fed, label:"Federación " + fmtH1(fed) + " · p" + p} : null),
-    hasF ? h("p",{class:"note", style:"margin:6px 0 0"}, h("b",{style:"color:var(--fg)"}, "El handicap federación (" + fmtH1(fed) + ") está en el p" + p + "."), " Según la campana, el " + p + " % de las vueltas son de ese nivel o mejores. En la realidad han sido " + nF + " de " + A.n + ".") : null,
+    hasF ? h("p",{class:"note", style:"margin:6px 0 0"}, h("b",{style:"color:var(--fg)"}, "El handicap federación (" + fmtH1(fed) + ") está en el p" + p + "."), " Según la campana, el " + p + " % de las vueltas son de ese nivel o mejores. En la realidad " + were(nF) + " de " + A.n + ".") : null,
+    hasF && A.n > 10 ? h("p",{class:"note", style:"margin:6px 0 0"}, h("b",{style:"color:var(--fg)"}, "En las 10 últimas vueltas está en el p" + p10 + "."), " Con su media (" + fmt1(m10) + ") y su desviación (" + fmt1(sdOf(l10)) + "), el " + p10 + " % serían de ese nivel o mejores. En la realidad " + were(l10.filter(v=>v <= fed + 1e-9).length) + " de 10.") : null,
     bellChart("Cómo ha cambiado", A.stages.map((s,i)=>({name:name(s), mean:s.mean, sd:s.sd, color:cols[i]})), null, "Las vueltas, de la más antigua a la más reciente, en " + (A.stages.length === 3 ? "tres" : "dos") + " grupos parecidos (entre paréntesis, cuántas). Una campana más estrecha indica más regularidad."),
     h("button",{class:"btn" + (anOpen ? " ghost" : ""), type:"button", style:"margin-top:12px", "aria-expanded": anOpen ? "true" : "false", onclick:()=>{ anOpen = !anOpen; render(); }}, anOpen ? "Ocultar comentarios" : "Ver comentarios"),
     anOpen ? analysisText(pid, dv, A) : null);
@@ -3270,7 +3273,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261224080954";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261224081653";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
