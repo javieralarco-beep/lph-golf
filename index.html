@@ -1397,6 +1397,12 @@ function poolNews(dv){                                                          
         (l => l.length ? h("div",{style:"margin-top:8px"}, h("b",{}, "Líderes" + leaderSeason(dv, L) + ":"), h("ul",{style:"margin:6px 0 0;padding-left:20px"}, l)) : null)(leaderNews(dv, L)));
 }
 const partidaNews = dv => [avisoCard(), avisoCard("apuntados", "lph-apuntados-visto"), analysisNag(dv), poolNews(dv)];              // todos los avisos, debajo de los partidos; el de la pool, siempre el último
+const fieldBtn = () => h("button",{class:"btn", type:"button", onclick:pickField}, "Ver campo");                                   // GPS sin partido ni puntuación: lo último de Partidos
+function pickField(){                                                              // elegir campo y abrir el hoyo 1 con sus metros
+  const {close, show} = modal("fieldpick"), cs = Object.entries(S.courses).filter(([id])=>GEO[id]).sort((a,b)=> (b[1].ranking?1:0)-(a[1].ranking?1:0) || a[1].name.localeCompare(b[1].name,"es"));
+  show(h("div",{class:"spread", style:"margin-bottom:10px"}, h("h3",{style:"margin:0"}, "¿Qué campo quieres ver?"), h("button",{class:"btn ghost small", type:"button", onclick:close}, "Cerrar")),
+    cs.length ? h("div",{class:"stack"}, cs.map(([id,c])=>h("button",{class:"btn", type:"button", onclick:()=>{ close(); openGps(id, 1); }}, c.name))) : h("p",{class:"empty"}, "Todavía no hay campos con GPS."));
+}
 function viewPartida(dv){
   const me = myPid(), today = todayStr();
   if (openGame && S.games[openGame] && canSee(S.games[openGame])) return scorecard({id:openGame, ...S.games[openGame]});
@@ -1404,7 +1410,7 @@ function viewPartida(dv){
   const open = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g => canSee(g) && (g.date === today || (g.draw === "tarjeta" && g.status === "playing" && g.players.includes(me))))   // solo los de hoy, y mis tarjetas sin partido de otros días que estén a medias
     .sort((a,b)=> (b.players.includes(me)?1:0)-(a.players.includes(me)?1:0) || b.date.localeCompare(a.date) || byTee(a, b));
   const live = h("div",{class:"stack"}, h("button",{class:"btn", type:"button", onclick:()=>{ location.hash = "#dias"; }}, "Apuntarme otro día"), liveBox(), cardBox());   // abajo: apuntarse, partido en directo y tarjeta suelta
-  if (!open.length) return [card("Partidos de hoy", null, h("p",{class:"empty"}, "Hoy no hay partidos. El día del partido, cualquier jugador apuntado puede generarlos desde Apuntarse, o crear aquí un partido en directo."), live), ...partidaNews(dv)];
+  if (!open.length) return [card("Partidos de hoy", null, h("p",{class:"empty"}, "Hoy no hay partidos. El día del partido, cualquier jugador apuntado puede generarlos desde Apuntarse, o crear aquí un partido en directo."), live), ...partidaNews(dv), fieldBtn()];
   return [card("Partidos de hoy", "Toca un partido para meter los resultados hoyo a hoyo.",
     h("div",{class:"stack"}, open.map(g=>{
       const c = courseOf(g), calc = gameCalc(g, c);
@@ -1412,7 +1418,7 @@ function viewPartida(dv){
         h("div",{class:"spread"}, h("h3",{}, (g.draw === "tarjeta" ? "Tarjeta" : "Partido " + g.order) + " · " + (c?.name || "Campo") + (g.date !== today ? " · " + fmtDate(g.date) : "")), statusChip(g)),
         h("div",{class:"names", style:"color:var(--fg);font-size:17px"}, g.players.map((p,i)=>[i ? " · " : "", h("b",{}, short(p))])),
         g.players.includes(me) ? h("span",{class:"chip flag", style:"align-self:flex-start"},"Tu partido") : null);
-    })), (()=>{ const mg = open.find(g=>g.players.includes(me) && g.status === "playing" && !isLive(g)); return mg ? sideCard(mg, me) : null; })(), h("div",{style:"margin-top:12px"}, live)), ...partidaNews(dv)];
+    })), (()=>{ const mg = open.find(g=>g.players.includes(me) && g.status === "playing" && !isLive(g)); return mg ? sideCard(mg, me) : null; })(), h("div",{style:"margin-top:12px"}, live)), ...partidaNews(dv), fieldBtn()];
 }
 function statusChip(g){ return g.status==="validated" ? h("span",{class:"chip ok"},"Terminado") : g.status==="finished" ? h("span",{class:"chip warn"},"Terminado, falta validar") : h("span",{class:"chip"},"En juego"); }
 
@@ -1711,14 +1717,14 @@ function openGps(cid, n0){                                                      
   gps.view?.close();
   let n = n0, near = false, mark = null, H, shown = "";
   const c = S.courses[cid], svg = document.createElementNS("http://www.w3.org/2000/svg", "svg"); svg.setAttribute("role", "img"); svg.setAttribute("aria-label", "Foto aérea del hoyo");
-  const name = h("b",{}), meta = h("small",{}), trio = h("div",{class:"gps-m big"}), from = h("p",{class:"gps-f"}), warn = h("p",{class:"gps-w"}), mid = h("div",{class:"gps-p", "aria-live":"polite"});
+  const name = h("b",{}), meta = h("small",{}), trio = h("div",{class:"gps-m big"}), from = h("p",{class:"gps-f"}), act = h("button",{type:"button", class:"gps-m off", style:"flex:none", onclick:()=>gpsSet(true)}, "Activar GPS: metros desde donde estás"), warn = h("p",{class:"gps-w"}), mid = h("div",{class:"gps-p", "aria-live":"polite"});
   const btn = (l, fn, cls, lab) => h("button",{type:"button", class:cls, "aria-label":lab, onclick:fn}, l);
   const zoom = btn("Ver green", ()=>{ near = !near; draw(); }, "btn ghost"), back = btn("Quitar punto", ()=>{ mark = null; draw(); }, "btn ghost");
   const go = k => { n = (n - 1 + k + 18) % 18 + 1; near = false; mark = null; draw(); };
   const map = h("div",{class:"gps-map"}, svg, h("div",{class:"gps-cr"}, "PNOA CC-BY 4.0 scne.es · © OpenStreetMap contributors"));
   const wrap = h("div",{id:"gpsv", role:"dialog", "aria-label":"Metros al green"},
     h("div",{class:"gps-h"}, btn("‹", ()=>go(-1), "gps-n", "Hoyo anterior"), h("div",{}, name, meta), btn("›", ()=>go(1), "gps-n", "Hoyo siguiente")),
-    trio, from, warn, map, mid, h("div",{class:"row gps-b"}, zoom, back, btn("Cerrar", ()=>close(), "btn")));
+    trio, act, from, warn, map, mid, h("div",{class:"row gps-b"}, zoom, back, btn("Cerrar", ()=>close(), "btn")));
   const close = () => { ro.disconnect(); removeEventListener("keydown", esc); wrap.remove(); gps.view = null; gpsSync(); };
   const esc = e => { if (e.key === "Escape") close(); };
   function draw(){
@@ -1744,7 +1750,7 @@ function openGps(cid, n0){                                                      
     name.textContent = "Hoyo " + n; meta.textContent = c.name + " · Par " + c.par[n-1];
     trio.replaceChildren(...gpsTrio(d));
     from.textContent = st.pos ? "Metros desde tu posición (error de unos " + Math.max(1, Math.round(gps.pos.acc)) + " m)" : st.msg + ". Metros desde el tee";
-    warn.textContent = GEO_MOVED[cid]?.[n] || ""; warn.hidden = !warn.textContent;
+    warn.textContent = GEO_MOVED[cid]?.[n] || ""; warn.hidden = !warn.textContent; act.hidden = gps.on;
     zoom.textContent = near ? "Ver hoyo" : "Ver green"; back.hidden = !mark;
     mid.replaceChildren(...(mark ? [[st.pos ? "De ti al punto" : "Del tee al punto", to], ["Del punto al centro", left]].map(([l, m])=>h("div",{}, h("small",{}, l), h("b",{}, m))) : [h("p",{}, "Toca la foto para medir a un punto, por ejemplo un búnker")]));
   }
@@ -3216,7 +3222,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261223195133";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261224025902";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
