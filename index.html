@@ -452,9 +452,12 @@ function analysis(pid, dv){                                                     
   for (let i = 0; i < k; i++){ const r = rounds.slice(Math.round(i*n/k), Math.round((i+1)*n/k)), a = r.map(x=>x.v); stages.push({n:r.length, from:r[0].d, to:r[r.length-1].d, mean:meanOf(a), sd:sdOf(a)}); }
   return {n, rounds, mean:meanOf(vs), sd:sdOf(vs), min:Math.min(...vs), max:Math.max(...vs), stages};
 }
-function bellChart(title, curves, dots, note){                                     // campanas de Gauss; dots: vueltas que se dibujan debajo
-  const W = 340, H = 190, L = 8, R = 8, T = 20, B = 22, sds = curves.map(c=>Math.max(c.sd, 0.5));
-  let x0 = Math.min(...curves.map((c,i)=>c.mean - 3*sds[i]), ...(dots||[])), x1 = Math.max(...curves.map((c,i)=>c.mean + 3*sds[i]), ...(dots||[]));
+const normCdf = z => { const t = 1 / (1 + 0.2316419 * Math.abs(z)), q = Math.exp(-z*z/2) / Math.sqrt(2*Math.PI) * t * (0.319381530 + t*(-0.356563782 + t*(1.781477937 + t*(-1.821255978 + t*1.330274429)))); return z > 0 ? 1 - q : q; };   // área de la campana a la izquierda de z
+const fmtH1 = v => v < 0 ? "+" + fmt1(-v) : fmt1(v);                               // handicap con un decimal; los que son mejores que 0, con +
+const pctTxt = q => q < 0.01 ? "<1" : q > 0.99 ? ">99" : String(Math.round(q*100));
+function bellChart(title, curves, dots, note, mark){                                     // campanas de Gauss; dots: vueltas que se dibujan debajo; mark: {v, label}, valor señalado con una línea
+  const W = 340, H = 190, L = 8, R = 8, T = mark ? 38 : 20, B = 22, sds = curves.map(c=>Math.max(c.sd, 0.5));
+  let x0 = Math.min(...curves.map((c,i)=>c.mean - 3*sds[i]), ...(dots||[]), ...(mark ? [mark.v] : [])), x1 = Math.max(...curves.map((c,i)=>c.mean + 3*sds[i]), ...(dots||[]), ...(mark ? [mark.v] : []));
   const step = x1 - x0 > 60 ? 20 : x1 - x0 > 25 ? 5 : x1 - x0 > 10 ? 2 : 1; x0 = Math.floor(x0/step)*step; x1 = Math.ceil(x1/step)*step;
   const pdf = (c, s, x) => Math.exp(-((x - c.mean)**2) / (2*s*s)) / s, top = Math.max(...sds.map(s=>1/s)), base = H - B;
   const X = v => L + (v - x0) / (x1 - x0) * (W - L - R), Y = p => base - p / top * (base - T), path = (c, s, a, b) => { let d = ""; for (let i = 0; i <= 80; i++){ const x = a + (b-a)*i/80; d += (i ? "L" : "M") + X(x).toFixed(1) + " " + Y(pdf(c, s, x)).toFixed(1) + " "; } return d; };
@@ -463,10 +466,13 @@ function bellChart(title, curves, dots, note){                                  
     if (c.fill) g.push(sv("path",{d:path(c, s, c.mean - s, c.mean + s) + "L" + X(c.mean + s) + " " + base + " L" + X(c.mean - s) + " " + base + " Z", fill:c.color, "fill-opacity":0.16}));
     g.push(sv("path",{d:path(c, s, x0, x1), fill:"none", stroke:c.color, "stroke-width":2, "stroke-linejoin":"round"}),
       sv("line",{x1:X(c.mean), x2:X(c.mean), y1:Y(1/s), y2:base, stroke:c.color, "stroke-width":1.5, "stroke-dasharray":"3 3"}));
-    if (c.label) g.push(sv("text",{x:X(c.mean), y:Y(1/s) - 7, "text-anchor":"middle", "font-size":13, "font-weight":700, fill:"var(--fg)"}, c.label)); });
+    const gap = mark ? X(c.mean) - X(mark.v) : 99, side = Math.abs(gap) >= 50 ? 0 : gap >= 0 ? 1 : -1;   // si la línea señalada pasa cerca, el texto se aparta
+    if (c.label) g.push(sv("text",{x:side ? X(mark.v) + side*6 : X(c.mean), y:Y(1/s) - 7, "text-anchor": side > 0 ? "start" : side < 0 ? "end" : "middle", "font-size":13, "font-weight":700, fill:"var(--fg)"}, c.label)); });
   if (dots){ const w = 9 * (x1 - x0) / (W - L - R), bins = {}; for (const v of dots){ const b = Math.round(v / w); bins[b] = (bins[b] || 0) + 1; }   // cada punto, una vuelta; las parecidas se apilan
     const dy = Math.min(9, (base - T - 10) / Math.max(...Object.values(bins)));
     for (const [b,m] of Object.entries(bins)) for (let i = 0; i < m; i++) g.push(sv("circle",{cx:Math.min(W-R-4, Math.max(L+4, X(b*w))), cy:base - 5 - i*dy, r:4, fill:"var(--s1)", stroke:"var(--card)", "stroke-width":1.5})); }
+  if (mark){ const x = X(mark.v); g.push(sv("line",{x1:x, x2:x, y1:17, y2:base, stroke:"var(--s2)", "stroke-width":2}),
+    sv("text",{x:Math.min(W-R-70, Math.max(L+70, x)), y:12, "text-anchor":"middle", "font-size":13, "font-weight":700, fill:"var(--fg)"}, mark.label)); }
   g.push(sv("line",{x1:L, x2:W-R, y1:base, y2:base, stroke:"var(--muted)", "stroke-width":1}));
   for (let v = x0; v <= x1 + 1e-9; v += step) g.push(sv("text",{x:X(v), y:H-6, "text-anchor": v === x0 ? "start" : v >= x1 ? "end" : "middle", "font-size":11, fill:"var(--muted)"}, String(v)));
   return h("div",{class:"chart"}, h("h4",{}, title),
@@ -547,9 +553,12 @@ function analysisCard(pid, dv){
   const T = "Análisis de juego", A = analysis(pid, dv);
   if (A.n < AN_MIN) return card(T, null, h("p",{class:"note"}, "El análisis se hace a partir de " + AN_MIN + " vueltas con nivel de juego (de la app o campeonatos). Hay " + A.n + (AN_MIN - A.n === 1 ? "; falta 1." : "; faltan " + (AN_MIN - A.n) + ".")));
   const cols = ["var(--s1)","var(--s2)","var(--s3)"], within = A.rounds.filter(x=>Math.abs(x.v - A.mean) <= A.sd).length;
+  const fed = S.players[pid].fed == null || S.players[pid].fed === "" ? NaN : Number(S.players[pid].fed), hasF = Number.isFinite(fed), p = hasF ? pctTxt(normCdf((fed - A.mean) / Math.max(A.sd, 0.5))) : null;   // percentil del handicap federado en la campana
+  const nF = hasF ? A.rounds.filter(x=>x.v <= fed + 1e-9).length : 0;
   const name = s => { const a = fmtMon(s.from), b = fmtMon(s.to); return (a === b ? a : a + " a " + b) + " (" + s.n + ")"; };
   return card(T, null, h("div",{class:"grid2"}, stat(fmt1(A.mean), "Nivel medio"), stat(fmt1(A.sd), "Desviación típica"), stat(A.n, "Vueltas (máx. " + AN_MAX + ")")),
-    bellChart("Campana de Gauss", [{mean:A.mean, sd:A.sd, color:"var(--s1)", fill:true, label:"Media " + fmt1(A.mean)}], A.rounds.map(x=>x.v), "Cada punto es una vuelta. En la zona sombreada, de " + fmt1(A.mean - A.sd) + " a " + fmt1(A.mean + A.sd) + ", están " + within + " de las " + A.n + ". Más a la izquierda es mejor."),
+    bellChart("Campana de Gauss", [{mean:A.mean, sd:A.sd, color:"var(--s1)", fill:true, label:"Media " + fmt1(A.mean)}], A.rounds.map(x=>x.v), "Cada punto es una vuelta. En la zona sombreada, de " + fmt1(A.mean - A.sd) + " a " + fmt1(A.mean + A.sd) + ", están " + within + " de las " + A.n + ". Más a la izquierda es mejor.", hasF ? {v:fed, label:"Federación " + fmtH1(fed) + " · p" + p} : null),
+    hasF ? h("p",{class:"note", style:"margin:6px 0 0"}, h("b",{style:"color:var(--fg)"}, "El handicap federación (" + fmtH1(fed) + ") está en el p" + p + "."), " Según la campana, el " + p + " % de las vueltas son de ese nivel o mejores. En la realidad han sido " + nF + " de " + A.n + ".") : null,
     bellChart("Cómo ha cambiado", A.stages.map((s,i)=>({name:name(s), mean:s.mean, sd:s.sd, color:cols[i]})), null, "Las vueltas, de la más antigua a la más reciente, en " + (A.stages.length === 3 ? "tres" : "dos") + " grupos parecidos (entre paréntesis, cuántas). Una campana más estrecha indica más regularidad."),
     h("button",{class:"btn" + (anOpen ? " ghost" : ""), type:"button", style:"margin-top:12px", "aria-expanded": anOpen ? "true" : "false", onclick:()=>{ anOpen = !anOpen; render(); }}, anOpen ? "Ocultar comentarios" : "Ver comentarios"),
     anOpen ? analysisText(pid, dv, A) : null);
@@ -3261,7 +3270,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261224063241";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261224080954";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
