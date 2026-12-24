@@ -2740,7 +2740,50 @@ function adminsCard(){                                                          
     h("p",{class:"note", style:"margin-top:8px"}, "Los administradores necesitan tener su cuenta creada y su nombre elegido en Perfil."));
 }
 
-function viewAdmin(){
+// ---------- Rankings de Admin: quién cumple más su handicap federación y quién es más regular ----------
+const RK_MIN = 10;                                                                 // hacen falta más de 10 jugadores con más de 10 vueltas cada uno
+function gameRanks(dv){
+  const L = activeIds().map(id=>({id, A:analysis(id, dv)})).filter(x=>x.A.n > RK_MIN).map(({id, A})=>{
+    const f = S.players[id].fed, fed = f == null || f === "" ? NaN : Number(f), ok = Number.isFinite(fed) ? A.rounds.filter(x=>x.v <= fed + 1e-9).length : null;
+    return {id, n:A.n, fed, ok, pct: ok == null ? null : 100 * ok / A.n, mean:A.mean, sd:A.sd}; });
+  const place = (l, key) => { l.forEach((x,i)=>{ x.pos = i && key(l[i-1]) === key(x) ? l[i-1].pos : i + 1; }); return l; }, byName = (a,b) => pname(a.id).localeCompare(pname(b.id), "es");   // a igual resultado, mismo puesto
+  return {total:L.length,
+    hcp: place(L.filter(x=>x.pct != null).map(x=>({...x})).sort((a,b)=>b.pct - a.pct || byName(a, b)), x=>fmt1(x.pct)),
+    reg: place(L.map(x=>({...x})).sort((a,b)=>a.sd - b.sd || byName(a, b)), x=>fmt1(x.sd))};
+}
+const RANKS = {
+  hcp:{title:"Quién cumple más su handicap", file:"cumplen-handicap-LPH-", cols:["%", "Vueltas", "Fed."], row:x=>[fmt1(x.pct) + " %", x.ok + " de " + x.n, fmtH1(x.fed)], sub:x=>"Fed. " + fmtH1(x.fed),
+    note:["Porcentaje de vueltas jugadas al nivel del handicap federación actual o mejor."]},
+  reg:{title:"Los más regulares", file:"mas-regulares-LPH-", cols:["Desv.", "Media", "Vueltas"], row:x=>[fmt1(x.sd), fmt1(x.mean), x.n], sub:x=>x.n + " vueltas",
+    note:["Desviación típica del nivel de juego: cuanto más baja, menos dispersas son las vueltas."]}};
+const RK_WHO = "Jugadores con más de " + RK_MIN + " vueltas; hasta las " + AN_MAX + " últimas, de la app y campeonatos.";
+function rankPdf(k, rows){                                                          // PDF de uno de los dos rankings
+  const R = RANKS[k], W = 595, H = 842, M = 36, RH = 23, xs = [M, M+38, M+275, M+365, M+455];
+  const enc = t => String(t).normalize("NFC").replace(/\u2212/g, "-").replace(/[^\x20-\xff]/g, "?").replace(/[\\()]/g, m=>"\\" + m);
+  const T = (x, y, t, o = {}) => (o.c || "0 0 0") + " rg BT /" + (o.b ? "F2" : "F1") + " " + (o.s || 16) + " Tf " + x.toFixed(1) + " " + y.toFixed(1) + " Td (" + enc(t) + ") Tj ET\n";
+  const L = (y, g) => g + " G 0.5 w " + M + " " + y.toFixed(1) + " m " + (W - M) + " " + y.toFixed(1) + " l S\n";
+  const pages = []; let ops = "", y = 0;
+  const newPage = () => { if (ops) pages.push(ops); y = H - M - 14;
+    ops = T(M, y, "LPH Golf · " + R.title, {b:1, s:22}); y -= 20; ops += T(M, y, fmtDate(todayStr()) + (pages.length ? " · pág. " + (pages.length + 1) : ""), {s:13, c:"0.35 0.35 0.35"});
+    for (const t of [...R.note, RK_WHO]){ y -= 16; ops += T(M, y, t, {s:11, c:"0.35 0.35 0.35"}); }
+    y -= 30; ["#", "Jugador", ...R.cols].forEach((t,i)=>{ ops += T(xs[i], y, t, {b:1, s:13}); }); ops += L(y - 6, "0.4"); y -= RH; };
+  newPage();
+  rows.forEach((x,i)=>{ if (y < M + 10) newPage();
+    if (i % 2) ops += "0.93 g " + M + " " + (y - 6).toFixed(1) + " " + (W - 2*M) + " " + RH + " re f\n";
+    ops += T(xs[0], y, x.pos, {b:1}) + T(xs[1], y, pname(x.id).slice(0, 27)); R.row(x).forEach((t,j)=>{ ops += T(xs[j+2], y, t, {b:!j}); });
+    ops += L(y - 6, "0.8"); y -= RH; });
+  pages.push(ops); savePdf(pdfBytes(pages, W, H), R.file + todayStr() + ".pdf"); toast("PDF generado");
+}
+function rankCards(dv){
+  const G = gameRanks(dv);
+  if (G.total <= RK_MIN) return [card("Rankings de handicap y regularidad", null, h("p",{class:"note"}, "Saldrán aquí dos rankings, quién cumple más su handicap federación y quién es más regular, cuando haya más de " + RK_MIN + " jugadores con más de " + RK_MIN + " vueltas. Ahora hay " + G.total + "."))];
+  return ["hcp", "reg"].map(k=>{ const R = RANKS[k], rows = G[k];
+    return card(R.title, null, h("p",{class:"note"}, R.note.join(" ") + " " + RK_WHO),
+      h("div",{class:"tbl", style:"margin-top:8px"}, h("table",{}, h("thead",{}, h("tr",{}, h("th",{}, "#"), h("th",{class:"name"}, "Jugador"), R.cols.slice(0,2).map(c=>h("th",{}, c)))),
+        h("tbody",{}, rows.map(x=>h("tr",{class: x.pos === 1 ? "top" : null}, h("td",{class:"pos"}, h("span",{}, x.pos)), h("td",{class:"name"}, pname(x.id), h("div",{class:"note"}, R.sub(x))), R.row(x).slice(0,2).map((t,j)=>h("td",{class: j ? null : "big"}, t))))))),
+      h("button",{class:"btn", type:"button", style:"margin-top:12px", onclick:()=>rankPdf(k, rows)}, "Generar PDF")); });
+}
+function viewAdmin(dv){
   if (!isAdmin()) return card("Admin", "Esta sección es solo para el administrador.");
   const out = [];
   if (isOwner) out.push(adminsCard());
@@ -2749,6 +2792,7 @@ function viewAdmin(){
   if (isOwner) out.push(card("Créditos de Netlify", "Netlify no deja leer los créditos desde fuera: solo se ven en su web. Cada publicación de la app gasta unos 15 créditos; el plan gratis trae 300 al mes.",
     h("a",{class:"btn", href:"https://app.netlify.com/teams/javier-alarco/billing/usage", target:"_blank", rel:"noopener"}, "Ver créditos en Netlify")));
   out.push(visitsCard());
+  out.push(...rankCards(dv));
   out.push(accountsCard());
   out.push(accessCard()); out.push(tempPwCard());
   if (TEST_MODE){ const di = h("input",{id:"fakeDay", type:"date", value: todayStr()});
@@ -3273,7 +3317,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261224081653";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261224083114";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
