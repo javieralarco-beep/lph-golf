@@ -455,6 +455,9 @@ function analysis(pid, dv){                                                     
 const normCdf = z => { const t = 1 / (1 + 0.2316419 * Math.abs(z)), q = Math.exp(-z*z/2) / Math.sqrt(2*Math.PI) * t * (0.319381530 + t*(-0.356563782 + t*(1.781477937 + t*(-1.821255978 + t*1.330274429)))); return z > 0 ? 1 - q : q; };   // área de la campana a la izquierda de z
 const fmtH1 = v => v < 0 ? "+" + fmt1(-v) : fmt1(v);                               // handicap con un decimal; los que son mejores que 0, con +
 const pctTxt = q => q < 0.01 ? "<1" : q > 0.99 ? ">99" : String(Math.round(q*100));
+const trendTxt = (q, me) => { const p = Math.round(q*100), Tu = me ? "Tu" : "Su", s = me ? "s" : "";   // tendencia del handicap federación según el percentil (redondeado, el que se ve) en las 10 últimas
+  return p < 10 ? Tu + " tendencia es claramente a subir handicap federación." : p < 17 ? "Es probable que suba" + s + " de handicap federación."
+    : p <= 25 ? Tu + " handicap parece que va a estar estable." : "Lo más probable es que baje" + s + " de handicap."; };
 function bellChart(title, curves, dots, note, mark){                                     // campanas de Gauss; dots: vueltas que se dibujan debajo; mark: {v, label}, valor señalado con una línea
   const W = 340, H = 190, L = 8, R = 8, T = mark ? 38 : 20, B = 22, sds = curves.map(c=>Math.max(c.sd, 0.5));
   let x0 = Math.min(...curves.map((c,i)=>c.mean - 3*sds[i]), ...(dots||[]), ...(mark ? [mark.v] : [])), x1 = Math.max(...curves.map((c,i)=>c.mean + 3*sds[i]), ...(dots||[]), ...(mark ? [mark.v] : []));
@@ -472,7 +475,7 @@ function bellChart(title, curves, dots, note, mark){                            
     const dy = Math.min(9, (base - T - 10) / Math.max(...Object.values(bins)));
     for (const [b,m] of Object.entries(bins)) for (let i = 0; i < m; i++) g.push(sv("circle",{cx:Math.min(W-R-4, Math.max(L+4, X(b*w))), cy:base - 5 - i*dy, r:4, fill:"var(--s1)", stroke:"var(--card)", "stroke-width":1.5})); }
   if (mark){ const x = X(mark.v); g.push(sv("line",{x1:x, x2:x, y1:17, y2:base, stroke:"var(--s2)", "stroke-width":2}),
-    sv("text",{x:Math.min(W-R-70, Math.max(L+70, x)), y:12, "text-anchor":"middle", "font-size":13, "font-weight":700, fill:"var(--fg)"}, mark.label)); }
+    sv("text",{x:Math.min(W-R-108, Math.max(L+108, x)), y:12, "text-anchor":"middle", "font-size":13, "font-weight":700, fill:"var(--fg)"}, mark.label)); }
   g.push(sv("line",{x1:L, x2:W-R, y1:base, y2:base, stroke:"var(--muted)", "stroke-width":1}));
   for (let v = x0; v <= x1 + 1e-9; v += step) g.push(sv("text",{x:X(v), y:H-6, "text-anchor": v === x0 ? "start" : v >= x1 ? "end" : "middle", "font-size":11, fill:"var(--muted)"}, String(v)));
   return h("div",{class:"chart"}, h("h4",{}, title),
@@ -556,12 +559,13 @@ function analysisCard(pid, dv){
   const fed = S.players[pid].fed == null || S.players[pid].fed === "" ? NaN : Number(S.players[pid].fed), hasF = Number.isFinite(fed), p = hasF ? pctTxt(normCdf((fed - A.mean) / Math.max(A.sd, 0.5))) : null;   // percentil del handicap federado en la campana
   const nF = hasF ? A.rounds.filter(x=>x.v <= fed + 1e-9).length : 0;
   const were = n => (n === 1 ? "ha sido " : "han sido ") + n;
-  const l10 = A.rounds.slice(-10).map(x=>x.v), m10 = meanOf(l10), p10 = hasF ? pctTxt(normCdf((fed - m10) / Math.max(sdOf(l10), 0.5))) : null;   // lo mismo, solo con las 10 últimas
+  const l10 = A.rounds.slice(-10).map(x=>x.v), m10 = meanOf(l10), q10 = hasF ? normCdf((fed - m10) / Math.max(sdOf(l10), 0.5)) : null, p10 = hasF ? pctTxt(q10) : null;   // lo mismo, solo con las 10 últimas
   const name = s => { const a = fmtMon(s.from), b = fmtMon(s.to); return (a === b ? a : a + " a " + b) + " (" + s.n + ")"; };
   return card(T, null, h("div",{class:"grid2"}, stat(fmt1(A.mean), "Nivel medio"), stat(fmt1(A.sd), "Desviación típica"), stat(A.n, "Vueltas (máx. " + AN_MAX + ")")),
-    bellChart("Campana de Gauss", [{mean:A.mean, sd:A.sd, color:"var(--s1)", fill:true, label:"Media " + fmt1(A.mean)}], A.rounds.map(x=>x.v), "Cada punto es una vuelta. En la zona sombreada, de " + fmt1(A.mean - A.sd) + " a " + fmt1(A.mean + A.sd) + ", están " + within + " de las " + A.n + ". Más a la izquierda es mejor.", hasF ? {v:fed, label:"Federación " + fmtH1(fed) + " · p" + p} : null),
-    hasF ? h("p",{class:"note", style:"margin:6px 0 0"}, h("b",{style:"color:var(--fg)"}, "El handicap federación (" + fmtH1(fed) + ") está en el p" + p + "."), " Según la campana, el " + p + " % de las vueltas son de ese nivel o mejores. En la realidad " + were(nF) + " de " + A.n + ".") : null,
-    hasF && A.n > 10 ? h("p",{class:"note", style:"margin:6px 0 0"}, h("b",{style:"color:var(--fg)"}, "En las 10 últimas vueltas está en el p" + p10 + "."), " Con su media (" + fmt1(m10) + ") y su desviación (" + fmt1(sdOf(l10)) + "), el " + p10 + " % serían de ese nivel o mejores. En la realidad " + were(l10.filter(v=>v <= fed + 1e-9).length) + " de 10.") : null,
+    bellChart("Campana de Gauss", [{mean:A.mean, sd:A.sd, color:"var(--s1)", fill:true, label:"Media " + fmt1(A.mean)}], A.rounds.map(x=>x.v), "Cada punto es una vuelta. En la zona sombreada, de " + fmt1(A.mean - A.sd) + " a " + fmt1(A.mean + A.sd) + ", están " + within + " de las " + A.n + ". Más a la izquierda es mejor.", hasF ? {v:fed, label:"Federación " + fmtH1(fed) + " · percentil " + p} : null),
+    hasF ? h("p",{class:"note", style:"margin:6px 0 0"}, h("b",{style:"color:var(--fg)"}, "El handicap federación (" + fmtH1(fed) + ") está en el percentil " + p + "."), " Según la campana, el " + p + " % de las vueltas son de ese nivel o mejores. En la realidad " + were(nF) + " de " + A.n + ".") : null,
+    hasF && A.n > 10 ? h("p",{class:"note", style:"margin:6px 0 0"}, h("b",{style:"color:var(--fg)"}, "En las 10 últimas vueltas está en el percentil " + p10 + "."), " Con su media (" + fmt1(m10) + ") y su desviación (" + fmt1(sdOf(l10)) + "), el " + p10 + " % serían de ese nivel o mejores. En la realidad " + were(l10.filter(v=>v <= fed + 1e-9).length) + " de 10.") : null,
+    hasF ? h("p",{class:"note", style:"margin:6px 0 0"}, h("b",{style:"color:var(--fg)"}, trendTxt(q10, pid === myPid()))) : null,
     bellChart("Cómo ha cambiado", A.stages.map((s,i)=>({name:name(s), mean:s.mean, sd:s.sd, color:cols[i]})), null, "Las vueltas, de la más antigua a la más reciente, en " + (A.stages.length === 3 ? "tres" : "dos") + " grupos parecidos (entre paréntesis, cuántas). Una campana más estrecha indica más regularidad."),
     h("button",{class:"btn" + (anOpen ? " ghost" : ""), type:"button", style:"margin-top:12px", "aria-expanded": anOpen ? "true" : "false", onclick:()=>{ anOpen = !anOpen; render(); }}, anOpen ? "Ocultar comentarios" : "Ver comentarios"),
     anOpen ? analysisText(pid, dv, A) : null);
