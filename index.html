@@ -329,7 +329,8 @@ function splitSizes(n, dn = n){ if (n === 2) return dn === 2 ? [2] : null;   // 
 function shuffle(a){ a = [...a]; for (let i = a.length-1; i > 0; i--){ const j = Math.floor(Math.random()*(i+1)); [a[i],a[j]] = [a[j],a[i]]; } return a; }
 
 // ================= Estado =================
-const S = {players:{}, courses:{}, games:{}, signups:{}, links:{}, seasons:{}, days:{}, admins:{}, guests:{}, notes:{}, xrounds:{}, pools:{}, sidebets:{}, ansee:{}, config:null, aviso:null};
+const S = {players:{}, courses:{}, games:{}, signups:{}, links:{}, seasons:{}, days:{}, admins:{}, guests:{}, notes:{}, xrounds:{}, pools:{}, sidebets:{}, ansee:{}, commons:{}, config:null, aviso:null};
+const inv = {cred:null, data:null, busy:false, err:false, tab:"card"};                // invitado común que ha entrado con su teléfono (data: lo que devuelve guest_card)
 const MAX_ADMINS = 8;
 const loaded = new Set(); const NEED = ["players","courses","games","signups","links","seasons","config"];
 let authMode = null, authEmail = "", authMsg = "", booted = false;
@@ -355,7 +356,7 @@ const myPid = () => (TEST_MODE && isAdmin() && actAs && S.players[actAs]) ? actA
 const GUESTS = "__inv";                                                            // jugador ficticio que junta a todos los invitados
 const isGuest = pid => !!S.guests[pid] || (typeof pid === "string" && pid.startsWith("g_"));
 const pname = pid => pid === GUESTS ? "Invitados" : S.guests[pid] ? (S.guests[pid].name||"").trim() + " (inv.)" : S.players[pid]?.name?.trim() || "Jugador";
-const short = pid => { if (pid === GUESTS) return "Invitados"; if (isGuest(pid)) return (S.guests[pid]?.name||"Invitado").trim().split(/\s+/)[0] + " (inv.)";
+const short = pid => { if (pid === GUESTS) return "Invitados"; if (isGuest(pid)) return (S.guests[pid]?.short || (S.guests[pid]?.name||"Invitado").trim().split(/\s+/)[0]) + " (inv.)";
   if (S.players[pid]?.short) return String(S.players[pid].short).trim();               // nombre corto fijado a mano
   const n = pname(pid).split(/\s+/); return n.length > 1 ? n[0] + " " + n[1][0] + "." : n[0]; };
 const isLive = g => g.draw === "directo" || g.draw === "tarjeta";
@@ -974,6 +975,27 @@ function openGenWizard(date, pids, dv, preset, shift){
   };
   stepHcp();
 }
+// ---------- Invitados comunes: los que se invitan a menudo, con nombre y handicap ya puestos ----------
+const newGid = () => "g_" + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+const guestDoc = (x, date) => ({name:x.name, hcp:x.hcp, date, by: myPid() || "admin", at: Date.now(), ...(x.cg ? {cg:x.cg, short:x.short} : {})});   // cg: id del invitado común; con él ve su tarjeta al entrar con su teléfono
+const commonBusy = d => new Set(Object.values(S.signups).filter(s=>s.date===d && S.guests[s.pid]?.cg).map(s=>S.guests[s.pid].cg));   // comunes ya apuntados ese día
+function commonList(busy, pick){                                                    // listado de invitados comunes; al que no tiene handicap se le pregunta
+  const box = h("div",{class:"stack"});
+  const list = () => { const ids = Object.keys(S.commons).filter(id=>!busy.has(id)).sort((a,b)=>S.commons[a].name.localeCompare(S.commons[b].name,"es"));
+    box.replaceChildren(...(ids.length ? ids.map(id=>{ const x = S.commons[id], has = x.hcp != null && x.hcp !== "" && Number.isFinite(Number(x.hcp));
+      return h("button",{class:"btn ghost", type:"button", style:"display:flex;justify-content:space-between;gap:10px;text-align:left", onclick:()=>has ? pick({name:x.name, short:x.short, hcp:Number(x.hcp), cg:id}) : ask(id)}, h("span",{}, x.name), h("span",{style:"font-weight:500;white-space:nowrap"}, has ? "hcp " + fmtH(Number(x.hcp)) : "sin hcp")); })
+      : [h("p",{class:"note", style:"margin:0"}, "No queda ningún invitado común libre ese día.")])); };
+  const ask = id => { const x = S.commons[id], hc = h("input",{id:"cg-hcp", type:"number", step:"0.1", inputmode:"decimal", placeholder:"12.4"});
+    box.replaceChildren(h("label",{for:"cg-hcp"}, "Handicap de " + x.name, hc),
+      h("button",{class:"btn", type:"button", onclick:()=>{ const v = Number(hc.value); if (hc.value === "" || !Number.isFinite(v) || v < -10 || v > 54) return toast("Pon un handicap válido"); pick({name:x.name, short:x.short, hcp:v, cg:id}); }}, "Siguiente"),
+      h("button",{class:"btn ghost", type:"button", onclick:list}, "← Atrás")); hc.focus(); };
+  list(); return box;
+}
+function openCommons(date, pick){                                                   // el mismo listado, en su propia ventana
+  const {close, show} = modal("cinv");
+  show(h("div",{class:"spread", style:"margin-bottom:10px"}, h("h3",{style:"margin:0"}, "Invitados comunes"), h("button",{class:"btn ghost small", type:"button", onclick:close}, "Cerrar")),
+    commonList(commonBusy(date), x=>{ close(); pick(x); }));
+}
 // ---------- Apuntarme: calendario → campo → ¿invitado? ----------
 function openSignupWizard(pid0){
   document.getElementById("wiz")?.remove();
@@ -988,14 +1010,14 @@ function openSignupWizard(pid0){
     const [y, m] = month.split("-").map(Number), first = new Date(y, m-1, 1), days = new Date(y, m, 0).getDate();
     const lead = (first.getDay() + 6) % 7, cells = [];
     for (let k = 0; k < lead; k++) cells.push(h("span",{}));
-    const mineSet = new Set(guest ? [] : Object.values(S.signups).filter(s=>s.pid===pid).map(s=>s.date));
+    const mineSet = new Set(guest ? Object.values(S.signups).filter(s=>guest.cg && S.guests[s.pid]?.cg === guest.cg).map(s=>s.date) : Object.values(S.signups).filter(s=>s.pid===pid).map(s=>s.date));
     for (let dd = 1; dd <= days; dd++){ const d = month + "-" + String(dd).padStart(2,"0"), past = d < today, has = mineSet.has(d);
       const n = Object.values(S.signups).filter(s=>s.date===d && (S.players[s.pid] || S.guests[s.pid])).length;
-      cells.push(h("button",{type:"button", class:"cal-d" + (d===today ? " today" : "") + (has ? " mine" : ""), disabled: past || has, title: has ? "Ya estás apuntado" : n ? n + (n===1?" apuntado":" apuntados") : null,
+      cells.push(h("button",{type:"button", class:"cal-d" + (d===today ? " today" : "") + (has ? " mine" : ""), disabled: past || has, title: has ? (guest ? "Ya está apuntado" : "Ya estás apuntado") : n ? n + (n===1?" apuntado":" apuntados") : null,
         onclick:()=>{ date = d; stepCourse(); }}, String(dd), n ? h("small",{}, n) : null)); }
     const mv = k => { const dt = new Date(y, m-1+k, 1); month = dt.getFullYear() + "-" + String(dt.getMonth()+1).padStart(2,"0"); stepDate(); };
     const label0 = first.toLocaleDateString("es-ES",{month:"long", year:"numeric"}), label = label0.charAt(0).toUpperCase() + label0.slice(1);
-    show(head(guest ? "¿Qué día juega " + guest.name + "?" : pid===me ? "¿Qué día quieres jugar?" : "¿Qué día juega " + short(pid) + "?", guest ? stepGuest : stepWho),
+    show(head(guest ? "¿Qué día juega " + guest.name + "?" : pid===me ? "¿Qué día quieres jugar?" : "¿Qué día juega " + short(pid) + "?", guest ? (guest.cg ? stepCommon : stepGuest) : stepWho),
       h("div",{class:"spread", style:"margin-bottom:6px"}, h("button",{class:"btn ghost small", type:"button", disabled: month <= today.slice(0,7), onclick:()=>mv(-1)}, "‹"), h("b",{}, label), h("button",{class:"btn ghost small", type:"button", onclick:()=>mv(1)}, "›")),
       h("div",{class:"cal"}, ["L","M","X","J","V","S","D"].map(x=>h("span",{class:"cal-h"}, x)), cells),
       h("p",{class:"note", style:"margin:8px 0 0"}, "El número pequeño es cuántos hay apuntados ese día."));
@@ -1007,8 +1029,8 @@ function openSignupWizard(pid0){
         h("button",{class:"btn ghost", type:"button", onclick:()=>{ courseId = null; save(); }}, "Más tarde")));
   };
   let shift = null;
-  const stepWho = () => { guest = null; const sel = h("select",{id:"wz-who", class:"sel-green"}, h("option",{value:""}, "Otro jugador…"), h("option",{value:"__guest"}, "Invitado"), activeIds().filter(id=>id!==me).map(id=>h("option",{value:id}, pname(id))));
-    sel.addEventListener("change", ()=>{ if (sel.value === "__guest") stepGuest(); else if (sel.value){ pid = sel.value; stepDate(); } });
+  const stepWho = () => { guest = null; const sel = h("select",{id:"wz-who", class:"sel-green"}, h("option",{value:""}, "Otro jugador…"), h("option",{value:"__common"}, "Invitados comunes"), h("option",{value:"__guest"}, "Otro invitado"), activeIds().filter(id=>id!==me).map(id=>h("option",{value:id}, pname(id))));
+    sel.addEventListener("change", ()=>{ if (sel.value === "__guest") stepGuest(); else if (sel.value === "__common") stepCommon(); else if (sel.value){ pid = sel.value; stepDate(); } });
     show(head("¿A quién quieres apuntar?"), h("div",{class:"stack"}, me ? h("button",{class:"btn", type:"button", onclick:()=>{ pid = me; stepDate(); }}, "A mí (" + pname(me) + ")") : null, h("label",{for:"wz-who", style:"font-size:18px;font-weight:700"}, "A otro jugador", sel))); };
   let booking = false;
   const save = () => { const noBook = !bookDay(date, courseId);
@@ -1022,9 +1044,10 @@ function openSignupWizard(pid0){
     const ok = await write(()=>db.doc("signups/"+date+"_"+pid).set({date, pid, booking, courseId: courseId || null, shift: shift || null, at:Date.now(), by: me || "admin"}), "Apuntado");
     if (ok) close();                                                               // sin preguntar por comentario: hay botón «+ Comentario» en el día
   };
+  const stepCommon = () => { guest = null; show(head("Invitados comunes", stepWho), commonList(new Set(), x=>{ guest = x; stepDate(); })); };
   const saveGuest = async () => {
-    const gid = "g_" + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
-    const ok = await write(async ()=>{ await db.doc("guests/"+gid).set({name:guest.name, hcp:guest.hcp, date, by: me || "admin", at: Date.now()});
+    const gid = newGid();
+    const ok = await write(async ()=>{ await db.doc("guests/"+gid).set(guestDoc(guest, date));
       await db.doc("signups/"+date+"_"+gid).set({date, pid:gid, booking, guest:true, courseId: courseId || null, shift: shift || null, at:Date.now(), by: me || "admin"}); }, guest.name + " apuntado como invitado");
     if (ok) close();
   };
@@ -1034,7 +1057,7 @@ function openSignupWizard(pid0){
       const name = nm.value.trim(), v = Number(hc.value);
       if (!name) return toast("Pon el nombre del invitado"); if (hc.value === "" || !Number.isFinite(v) || v < -10 || v > 54) return toast("Pon un handicap válido");
       guest = {name, hcp:v}; stepDate(); }}, "Siguiente");
-    if (guest){ nm.value = guest.name; hc.value = guest.hcp; }
+    if (guest && !guest.cg){ nm.value = guest.name; hc.value = guest.hcp; }
     show(head("Datos del invitado", stepWho), h("div",{class:"stack"}, h("label",{for:"wg-name"}, "Nombre", nm), h("label",{for:"wg-hcp"}, "Handicap", hc), go,
       h("p",{class:"note", style:"margin:0"}, "El invitado juega con ese handicap. No entra en los rankings.")));
     setTimeout(()=>nm.focus(), 50);
@@ -1314,9 +1337,15 @@ function liveBox(){                                                             
     const used = new Set(st.slots.filter((x,j)=>x && j!==i));
     const sl = h("select",{id:"live-"+i, style:"flex:1;min-width:0", "aria-label":"Jugador "+(i+1)}, h("option",{value:""}, "Elige jugador"),
       [...activeIds(), ...Object.keys(S.guests).filter(g=>S.guests[g].date===today)].filter(p=>!used.has(p)).map(p=>h("option",{value:p}, pname(p) + (S.guests[p] ? " (invitado)" : "") + (busy.has(p) ? " (ya juega hoy)" : ""))),
-      h("option",{value:"__new"}, "+ Invitado nuevo…"));
+      h("option",{value:"__common"}, "Invitados comunes…"), h("option",{value:"__new"}, "+ Invitado nuevo…"));
     sl.value = st.guestSlot === i ? "__new" : (st.slots[i] || "");
-    sl.addEventListener("change", ()=>{ if (sl.value === "__new"){ st.guestSlot = i; st.slots[i] = ""; } else { st.slots[i] = sl.value; if (st.guestSlot === i) st.guestSlot = null; } render(); });
+    sl.addEventListener("change", ()=>{ if (sl.value === "__common"){ sl.value = st.slots[i] || "";
+        return openCommons(today, async x=>{ const gid = newGid(), doc = guestDoc(x, today);
+          const ok = await write(async ()=>{ await db.doc("guests/"+gid).set(doc);
+            await db.doc("signups/"+today+"_"+gid).set({date:today, pid:gid, booking:false, guest:true, at:Date.now()}); }, x.name + " añadido como invitado");
+          if (ok){ S.guests[gid] = doc; st.slots[i] = gid; if (st.guestSlot === i) st.guestSlot = null; if (st.mode === "manual") st.man[gid] = String(Math.round(x.hcp)); }
+          render(); }); }
+      if (sl.value === "__new"){ st.guestSlot = i; st.slots[i] = ""; } else { st.slots[i] = sl.value; if (st.guestSlot === i) st.guestSlot = null; } render(); });
     const p = st.slots[i]; let extra = null;
     if (p && st.mode === "manual"){
       const inp = h("input",{type:"number", inputmode:"numeric", min:"-10", max:"54", step:"1", style:"width:76px;flex:none", "aria-label":"Handicap de " + pname(p), placeholder:"Hcp"});
@@ -1355,7 +1384,7 @@ function liveBox(){                                                             
     if (!ref){ go.disabled = false; go.textContent = "Crear partido"; return; }
     liveState.open = false; liveState.slots = []; liveState.man = {}; liveState.guestSlot = null; openGame = ref.id || null; toast("Partido creado"); render(); scrollTop0(); }}, "Crear partido");
   return h("div",{class:"day stack"}, h("h3",{}, "Nuevo partido hoy"),
-    h("p",{class:"note"}, "Para jugar hoy sin haberse apuntado. Eliges cuántos sois, el campo y a cada jugador. Para un invitado, elige «+ Invitado nuevo…» y escribe su nombre y handicap." + (st.n===4 ? " En partidos de 4, el dobles se elige al empezar el partido." : "")),
+    h("p",{class:"note"}, "Para jugar hoy sin haberse apuntado. Eliges cuántos sois, el campo y a cada jugador. Para un invitado, elige «Invitados comunes…» o, si no está ahí, «+ Invitado nuevo…» y escribe su nombre y handicap." + (st.n===4 ? " En partidos de 4, el dobles se elige al empezar el partido." : "")),
     h("span",{class:"note", style:"font-weight:600"}, "¿Cuántos jugadores?"), nSeg,
     h("label",{for:"liveCourse"}, "¿En qué campo se juega?", csel),
     tsel ? h("label",{for:"liveTee"}, "¿Desde qué barras? (para el WHS)", tsel) : null,
@@ -1507,15 +1536,17 @@ function openDrop(g, p0){                                                       
   const sub = p => { const busy = new Set(Object.values(S.games).filter(x=>x.date===g.date && !isLive(x)).flatMap(x=>x.players));
     const inn = Object.values(S.signups).filter(s=>s.date===g.date && !busy.has(s.pid) && (S.players[s.pid] || S.guests[s.pid])).map(s=>s.pid);   // primero los apuntados que no tienen partido
     const oth = activeIds().filter(x=>!busy.has(x) && !inn.includes(x));
-    const b = q => h("button",{class:"btn ghost", type:"button", onclick:()=>{ const D = hcpFor(g, q); if (D == null) return toast("No tengo el handicap de " + pname(q));
-      run(p, async ()=>{ await putGame(g.id, swapIn(S.games[g.id], p, q, D, null)); await fixSides(g.date, [g.id]);
+    const b = q => h("button",{class:"btn ghost", type:"button", onclick:()=>enter(q)}, pname(q));
+    const enter = (q, gdoc) => { if (gdoc) S.guests[q] = gdoc; const D = hcpFor(g, q); if (D == null){ const n = pname(q); if (gdoc) delete S.guests[q]; return toast("No tengo el handicap de " + n); }
+      run(p, async ()=>{ if (gdoc) await db.doc("guests/"+q).set(gdoc); await putGame(g.id, swapIn(S.games[g.id], p, q, D, null)); await fixSides(g.date, [g.id]);
         const k = g.date + "_" + q, sh = g.shift || S.signups[g.date+"_"+p]?.shift || null;
-        if (S.signups[k]) await db.doc("signups/"+k).update({courseId:g.courseId}); else await db.doc("signups/"+k).set({date:g.date, pid:q, booking:false, at:Date.now(), by: myPid() || "admin", courseId:g.courseId, shift:sh});
-        await dropSignup(g.date, p); }, pname(q) + " entra por " + pname(p)); }}, pname(q));
+        if (S.signups[k]) await db.doc("signups/"+k).update({courseId:g.courseId}); else await db.doc("signups/"+k).set({date:g.date, pid:q, booking:false, at:Date.now(), by: myPid() || "admin", courseId:g.courseId, shift:sh, ...(gdoc ? {guest:true} : {})});
+        await dropSignup(g.date, p); }, pname(q) + " entra por " + pname(p)); };
     show(head("¿Quién entra por " + nm(p) + "?", ()=>menu(p)), h("div",{class:"stack"},
       inn.length ? [h("span",{class:"note", style:"font-weight:700"}, "Apuntados sin partido"), inn.map(b)] : null,
       oth.length ? [h("span",{class:"note", style:"font-weight:700"}, "Otros jugadores"), oth.map(b)] : null,
-      !inn.length && !oth.length ? h("p",{class:"note"}, "No queda nadie libre ese día.") : null)); };
+      Object.keys(S.commons).length ? h("button",{class:"btn", type:"button", onclick:()=>openCommons(g.date, x=>enter(newGid(), guestDoc(x, g.date)))}, "Invitados comunes") : null,
+      !inn.length && !oth.length && !Object.keys(S.commons).length ? h("p",{class:"note"}, "No queda nadie libre ese día.") : null)); };
   const move = (p, four) => show(head("¿Quién se cambia de partido?", ()=>menu(p)), h("p",{class:"note", style:"margin:0 0 10px"}, "Pasa a jugar con " + names(g.players.filter(x=>x!==p)) + "."),
     h("div",{class:"stack"}, four.map(x=>[h("span",{class:"note", style:"font-weight:700"}, "Partido " + x.order), x.players.map(q=>h("button",{class:"btn ghost", type:"button", onclick:()=>
       run(p, async ()=>{ const src = S.games[x.id]; if (!src || started(src) || !src.players.includes(q)) throw new Error("cambiado");
@@ -2256,6 +2287,22 @@ function matchLine(a, b, m, ctl){
     h("div",{class:"st big", title:"Principal y presses, vistos desde " + a}, m.played ? m.bets.map((bt,k)=>h("span",{class: bt.diff>0?"pos-up":bt.diff<0?"pos-dn":"", style:k?"margin-left:8px":null}, String(bt.diff))) : "–"));
 }
 
+function dayRankCard(today, me){                                                    // clasificación del día en vivo (también la ven los invitados comunes que juegan hoy)
+  const gs = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g=>g.date===today && !isLive(g));   // las de directo no salen
+  const rows = gs.flatMap(g=>{ const c = gameCalc(g, courseOf(g)); return g.players.filter(p=>S.players[p]).map(p=>({p, g, pts:c.stb[p].pts, holes:c.stb[p].holes})); })
+    .map(r=>({...r, rel: 2*r.holes - r.pts}))                                // contra el campo: negativo = mejor que su handicap
+    .sort((a,b)=> (b.holes?1:0)-(a.holes?1:0) || (retOf(a.g,a.p)?1:0)-(retOf(b.g,b.p)?1:0) || a.rel-b.rel || b.pts-a.pts || (a.g.hcp[a.p]-b.g.hcp[b.p]) || (rnd(a.p)-rnd(b.p)));
+  const diff = r => { if (!r.holes) return "sin empezar"; const d = r.rel; return d === 0 ? "0" : (d > 0 ? "+" + d : "−" + Math.abs(d)); };
+  let pos = 0, prev = null;
+  return card("Clasificación del día", fmtDay(today) + ". Ordenado por cómo va cada uno contra el campo, entre paréntesis: negativo si va mejor que su handicap (más de 2 puntos por hoyo) y positivo si va peor. También salen los puntos Stableford y los hoyos jugados (F: los 18). Si el partido no sale por el 1, entre paréntesis va el último hoyo jugado.",
+    rows.length && !inv.data ? h("button",{class:"btn", type:"button", style:"margin-bottom:10px", onclick:()=>dayPdf(today, rows, diff)}, "Generar PDF") : null,
+    rows.length ? h("div",{class:"tbl"}, h("table",{class:"dia"}, h("thead",{}, h("tr",{}, h("th",{},"#"), h("th",{class:"name"},"Jugador"), h("th",{},"Puntos"), h("th",{},"Hoyos"))),
+      h("tbody",{}, rows.map((r,i)=>{ if (r.rel !== prev){ pos = i+1; prev = r.rel; }
+        return h("tr",{class:(pos===1?"top ":"")+(r.p===me?"me":"")}, h("td",{class:"pos"}, h("span",{}, pos)), h("td",{class:"name"}, pname(r.p), h("div",{class:"note"}, "Partido " + r.g.order)),
+          h("td",{}, h("span",{class:"big"}, r.pts), " ", h("span",{class: r.rel<0?"pos-up":r.rel>0?"pos-dn":""}, "(" + diff(r) + ")")),
+          h("td",{class:"big", style:"white-space:nowrap"}, holesTxt(r) || "–")); }))))
+    : h("p",{class:"empty"}, "Hoy no hay partidos. Cuando se generen, aquí verás cómo va cada jugador en directo."));
+}
 function viewRanking(dv){
   const seasons = Object.entries(S.seasons).sort((a,b)=>(b[1].start||"").localeCompare(a[1].start||""));
   const season = rankSeason && S.seasons[rankSeason] ? rankSeason : curSeason();
@@ -2265,23 +2312,7 @@ function viewRanking(dv){
   const ssel = seasons.length > 1 && (rankTab==="stb" || rankTab==="avg" || rankTab==="mp") ? h("label",{for:"season"},"Temporada", h("select",{id:"season", onchange:e=>{ rankSeason = e.target.value; render(); }}, seasons.map(([id,s])=>h("option",{value:id, selected:id===season}, s.name + (id===curSeason()?" (actual)":""))))) : null;
   const out = [h("section",{class:"card stack"}, seg, ssel)];
   const posCell = i => h("td",{class:"pos"}, h("span",{}, i+1));
-  if (rankTab === "dia"){                                                          // clasificación del día en vivo
-    const today = todayStr();
-    const gs = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g=>g.date===today && !isLive(g));   // las de directo no salen
-    const rows = gs.flatMap(g=>{ const c = gameCalc(g, courseOf(g)); return g.players.filter(p=>S.players[p]).map(p=>({p, g, pts:c.stb[p].pts, holes:c.stb[p].holes})); })
-      .map(r=>({...r, rel: 2*r.holes - r.pts}))                                // contra el campo: negativo = mejor que su handicap
-      .sort((a,b)=> (b.holes?1:0)-(a.holes?1:0) || (retOf(a.g,a.p)?1:0)-(retOf(b.g,b.p)?1:0) || a.rel-b.rel || b.pts-a.pts || (a.g.hcp[a.p]-b.g.hcp[b.p]) || (rnd(a.p)-rnd(b.p)));
-    const diff = r => { if (!r.holes) return "sin empezar"; const d = r.rel; return d === 0 ? "0" : (d > 0 ? "+" + d : "−" + Math.abs(d)); };
-    let pos = 0, prev = null;
-    out.push(card("Clasificación del día", fmtDay(today) + ". Ordenado por cómo va cada uno contra el campo, entre paréntesis: negativo si va mejor que su handicap (más de 2 puntos por hoyo) y positivo si va peor. También salen los puntos Stableford y los hoyos jugados (F: los 18). Si el partido no sale por el 1, entre paréntesis va el último hoyo jugado.",
-      rows.length ? h("button",{class:"btn", type:"button", style:"margin-bottom:10px", onclick:()=>dayPdf(today, rows, diff)}, "Generar PDF") : null,
-      rows.length ? h("div",{class:"tbl"}, h("table",{class:"dia"}, h("thead",{}, h("tr",{}, h("th",{},"#"), h("th",{class:"name"},"Jugador"), h("th",{},"Puntos"), h("th",{},"Hoyos"))),
-        h("tbody",{}, rows.map((r,i)=>{ if (r.rel !== prev){ pos = i+1; prev = r.rel; }
-          return h("tr",{class:(pos===1?"top ":"")+(r.p===me?"me":"")}, h("td",{class:"pos"}, h("span",{}, pos)), h("td",{class:"name"}, pname(r.p), h("div",{class:"note"}, "Partido " + r.g.order)),
-            h("td",{}, h("span",{class:"big"}, r.pts), " ", h("span",{class: r.rel<0?"pos-up":r.rel>0?"pos-dn":""}, "(" + diff(r) + ")")),
-            h("td",{class:"big", style:"white-space:nowrap"}, holesTxt(r) || "–")); }))))
-      : h("p",{class:"empty"}, "Hoy no hay partidos. Cuando se generen, aquí verás cómo va cada jugador en directo.")));
-  }
+  if (rankTab === "dia") out.push(dayRankCard(todayStr(), me));
   if (rankTab === "stb"){
     const rows = Object.keys(R.stb).sort(cmpStb(R,dv)).map(p=>[p, R.stb[p]]);
     out.push(card("Ranking Pool", "Cada día solo puntúan los ganadores: (jugadores del día − ganadores) ÷ ganadores. Solo cuentan los días con al menos 6 jugadores, invitados incluidos, y en campos de ranking.",
@@ -2982,6 +3013,7 @@ document.querySelector("main").addEventListener("scroll", placeShot, {passive:tr
 addEventListener("resize", placeShot);
 function render(){
   const k = current();
+  if (inv.data){ guestRender(); return; }
   if (authMode === "newpass" || !db){ document.getElementById("tabs").replaceChildren(); $view.replaceChildren(authScreen()); return; }
   if (!NEED.some(n=>!loaded.has(n))) autoLink();
   if (NEED.some(n=>!loaded.has(n))){ renderTabs(k); $view.replaceChildren(h("section",{class:"card"}, h("p",{class:"empty"},"Cargando datos del grupo…"))); return; }
@@ -3052,6 +3084,54 @@ function makeDb(){
   };
 }
 
+// ---------- Entrada de invitados comunes: teléfono sin prefijo y contraseña. Solo ven, sin tocar nada, su tarjeta y el ranking del día en que juegan ----------
+// No tienen cuenta ni leen la tabla de datos: guest_card() comprueba el teléfono y devuelve solo lo de hoy, y nada si no juega
+const INV_KEY = "lph-inv";
+const phoneOf = t => /^[+\d][\d\s().-]{6,}$/.test(t) ? t.replace(/\D/g, "").replace(/^00/, "") : null;
+async function guestLoad(cred){                                                     // "ok", "bad" (no coincide) o "net"
+  const {data, error} = await sb.rpc("guest_card", {p_phone:cred.t, p_pass:cred.p});
+  if (error) return "net"; if (!data?.ok) return "bad";
+  inv.cred = cred; inv.data = data; return "ok"; }
+async function guestEnter(cred){
+  const r = await guestLoad(cred); if (r !== "ok") return r;
+  try { localStorage.setItem(INV_KEY, JSON.stringify(cred)); } catch {}
+  authMode = null; authMsg = ""; render(); return r; }
+function guestExit(){ try { localStorage.removeItem(INV_KEY); } catch {} location.replace(location.pathname); }
+async function guestRefresh(){ if (!inv.data || inv.busy || document.visibilityState !== "visible") return; inv.busy = true;
+  try { const r = await guestLoad(inv.cred); if (r === "bad") return guestExit(); inv.err = r === "net"; } catch { inv.err = true; } finally { inv.busy = false; } render(); }
+setInterval(guestRefresh, 20000);
+document.addEventListener("visibilitychange", guestRefresh);
+function guestRender(){
+  const d = inv.data, lo = document.getElementById("logout"); lo.hidden = false; lo.onclick = guestExit;
+  document.getElementById("who").textContent = d.name; document.getElementById("tabs").replaceChildren();
+  S.courses = d.courses || {}; S.games = {}; S.players = {}; S.guests = {};
+  for (const {id, ...g} of d.games) S.games[id] = g;
+  for (const [p, x] of Object.entries(d.who || {})) (x.guest ? S.guests : S.players)[p] = x;
+  const y = $view.closest("main").scrollTop, mine = d.games.filter(g=>d.mine.includes(g.id)), tab = (v, l) => h("button",{type:"button", "aria-pressed":String(inv.tab===v), onclick:()=>{ inv.tab = v; render(); }}, l);
+  $view.replaceChildren(...[inv.err ? h("div",{class:"warn-box", role:"status"}, "Sin conexión. Se ve lo último que llegó.") : null,
+    ...(mine.length ? [h("section",{class:"card"}, h("div",{class:"seg", role:"group", "aria-label":"Qué ver"}, tab("card", "Mi tarjeta"), tab("rank", "Ranking hoy"))), ...(inv.tab === "rank" ? [dayRankCard(d.date, null)] : mine.map(guestCard))]
+      : [card("Hoy no tienes partido", null, h("p",{class:"empty"}, "El día que juegues verás aquí tu tarjeta y el ranking del día."))])].filter(Boolean));
+  $view.closest("main").scrollTop = y;
+}
+function guestCard(g0){
+  const g = {...g0, hcp:g0.hcp || {}, noIndiv:true, noDoubles:true}, c = courseOf(g), t = c?.name || "Campo";
+  const sub = [fmtDay(g.date), g.teeTime ? "salida " + g.teeTime : null].filter(Boolean).join(" · ");
+  if (!courseReady(c)) return card(t, sub, h("p",{class:"empty"}, "A este campo le falta la tarjeta."));
+  const calc = gameCalc(g, c);
+  const half = (from, label) => { const idx = [...Array(9)].map((_,k)=>from+k);
+    return h("div",{class:"tbl"}, h("table",{class:"sc"}, h("colgroup",{}, h("col",{class:"cn"}), idx.map(()=>h("col",{})), h("col",{class:"ct"})),
+      h("thead",{}, h("tr",{}, h("th",{class:"name"}, "Hoyo"), idx.map(i=>h("th",{}, i+1)), h("th",{}, label))),
+      h("tbody",{}, h("tr",{class:"sub"}, h("td",{class:"name"}, "Par"), idx.map(i=>h("td",{}, c.par[i])), h("td",{}, idx.reduce((s,i)=>s+(c.par[i]||0), 0))),
+        h("tr",{class:"sub"}, h("td",{class:"name"}, "Índice"), idx.map(i=>h("td",{}, c.si[i])), h("td",{}, "")),
+        g.players.map(p=>{ let gs = 0, ps = 0; const cells = idx.map(i=>{ const v = g.scores?.[p]?.[i+1], pt = calc.holes[p][i]; if (v != null) gs += v === PICK ? xMedal(g, p, c, i) : v; if (pt != null) ps += pt;
+            return h("td",{}, v == null ? h("span",{class:"muted"}, "·") : [h("b",{}, v === PICK ? [xMedal(g, p, c, i), h("sup",{style:"font-size:9px;margin-left:1px"}, "x")] : v), h("small",{}, pt)]); });
+          return h("tr",{}, h("td",{class:"name", title:pname(p)}, short(p).replace(" (inv.)", "")), cells, h("td",{}, h("b",{}, gs || "·"), h("small",{}, ps))); })))); };
+  return card(t, sub, h("div",{class:"stack"}, h("div",{}, statusChip(g)), half(0, "Ida"), half(9, "Vta"),
+    h("div",{class:"tbl"}, h("table",{}, h("thead",{}, h("tr",{}, h("th",{class:"name"}, "Total 18"), h("th",{}, "Hcp"), h("th",{}, "Golpes"), h("th",{}, "Puntos"))),
+      h("tbody",{}, g.players.map(p=>h("tr",{}, h("td",{class:"name"}, pname(p), retOf(g, p) ? h("div",{class:"note"}, retTxt(g, p)) : null), h("td",{}, fmtH(g.hcp[p])), h("td",{class:"big"}, medalTot(g, p, c) || "–"), h("td",{class:"big", style:"color:var(--accent)"}, calc.stb[p].pts)))))),
+    h("p",{class:"note", style:"margin:0"}, "En cada casilla: golpes y, debajo, puntos Stableford. La x es bola levantada. Se actualiza sola.")));
+}
+
 // ---------- Pantallas de acceso ----------
 function pwField(label, input){                                                    // campo de contraseña con ojo para verla u ocultarla
   const eye = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>';
@@ -3082,7 +3162,7 @@ function authScreen(){
       authMode = null; authMsg = ""; toast("Contraseña cambiada"); history.replaceState(null, "", location.pathname); location.reload(); });
     return card("Nueva contraseña", (mustPw ? "Has entrado con una contraseña provisional. " : "") + "Escribe la contraseña nueva (mínimo 6 caracteres).", h("div",{class:"stack"}, pwField("Contraseña nueva", p1), go, msg));
   }
-  const em = h("input",{id:"aem", type:"email", autocomplete:"email", inputmode:"email", value:authEmail, placeholder:"tu@email.com"});
+  const em = h("input",{id:"aem", type: authMode==="signup" ? "email" : "text", autocomplete:"username", inputmode:"email", autocapitalize:"none", autocorrect:"off", spellcheck:"false", value:authEmail, placeholder:"tu@email.com"});
   em.addEventListener("input", ()=>authEmail = em.value.trim());
   const seg = h("div",{class:"seg", role:"group"}, [["login","Entrar"],["signup","Crear cuenta"]].map(([k,l])=>h("button",{type:"button","aria-pressed": authMode===k || (k==="login" && authMode==="forgot") ? "true":"false", onclick:()=>setMode(k)}, l)));
   if (authMode === "forgot")                                                         // sin correos: lo arregla el administrador
@@ -3099,10 +3179,12 @@ function authScreen(){
       h("div",{class:"stack", style:"margin-top:12px"}, h("label",{for:"aem"}, "Email", em), pwField("Contraseña (mínimo 6 caracteres)", pw), go, msg));
   }
   const go = h("button",{class:"btn", type:"button"}, "Entrar");
-  go.onclick = () => busy(go, async ()=>{ const {error} = await sb.auth.signInWithPassword({email: em.value.trim(), password: pw.value}); if (error){ authMsg = tr(error); render(); } });
+  go.onclick = () => busy(go, async ()=>{ const tel = phoneOf(em.value.trim());
+    if (tel){ const r = await guestEnter({t:tel, p:pw.value}); if (r !== "ok"){ authMsg = r === "bad" ? "Teléfono o contraseña incorrectos." : "No se pudo entrar. Revisa la conexión."; render(); } return; }
+    const {error} = await sb.auth.signInWithPassword({email: em.value.trim(), password: pw.value}); if (error){ authMsg = tr(error); render(); } });
   pw.addEventListener("keydown", e=>{ if (e.key === "Enter") go.click(); });
-  return card("LPH Golf", "Entra con tu email y contraseña.",                     // solo entrar: las cuentas nuevas y las contraseñas olvidadas las gestiona el administrador
-    h("div",{class:"stack", style:"margin-top:12px"}, h("label",{for:"aem"}, "Email", em), pwField("Contraseña", pw), go, msg,
+  return card("LPH Golf", "Entra con tu email y contraseña. Si eres invitado, con tu teléfono sin prefijo.",                     // solo entrar: las cuentas nuevas y las contraseñas olvidadas las gestiona el administrador
+    h("div",{class:"stack", style:"margin-top:12px"}, h("label",{for:"aem"}, "Email o teléfono", em), pwField("Contraseña", pw), go, msg,
       h("p",{class:"note", style:"margin:4px 0 0;font-size:15px"}, "Si has olvidado la contraseña, contacta con el administrador.")));
 }
 
@@ -3282,13 +3364,14 @@ async function start(session){
   sub("ansee", s=>S.ansee = toMap(s));
   sub("admins", s=>S.admins = toMap(s));
   sub("guests", s=>S.guests = toMap(s));
+  sub("commons", s=>S.commons = toMap(s));
   sub("allowed", s=>S.allowed = toMap(s));
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261225061152";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261225101916";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
-  if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
+  if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
 setInterval(checkVersion, 10*60000);
 let seenAt = 0, seenOn = false;                                                                     // último uso de la app (lo ve el administrador)
@@ -3301,7 +3384,11 @@ sb.auth.onAuthStateChange((ev, session) => {
   if (ev === "SIGNED_OUT"){ try { sessionStorage.removeItem("lph-admin"); } catch {} location.replace(location.pathname); return; }
   if (session && session.user?.user_metadata?.mustChangePw){ mustPw = true; authMode = "newpass"; render(); return; }   // contraseña provisional: hay que cambiarla
   if (session && (ev === "SIGNED_IN" || ev === "INITIAL_SESSION")) setTimeout(()=>{ if (authMode !== "newpass"){ start(session); seenOn = true; seenAt = 0; touchSeen(); } }, 0);
-  else if (ev === "INITIAL_SESSION" && !session){ authMode = "login"; render(); }
+  else if (ev === "INITIAL_SESSION" && !session){ let cred = null; try { cred = JSON.parse(localStorage.getItem(INV_KEY)); } catch {}
+    if (!cred?.t){ authMode = "login"; render(); return; }
+    setTimeout(async ()=>{ const r = await guestEnter(cred).catch(()=>"net"); if (r === "ok") return;   // invitado que ya había entrado
+      if (r === "bad"){ try { localStorage.removeItem(INV_KEY); } catch {} } else authMsg = "No se pudo entrar. Revisa la conexión.";
+      authMode = "login"; render(); }, 0); }
 });
 
 </script>
