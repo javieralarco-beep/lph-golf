@@ -2845,6 +2845,7 @@ function viewAdmin(dv){
   out.push(...rankCards(dv));
   out.push(accountsCard());
   out.push(accessCard()); out.push(tempPwCard());
+  out.push(commonsCard());
   if (TEST_MODE){ const di = h("input",{id:"fakeDay", type:"date", value: todayStr()});
     out.push(card("Fecha de la app", "Por defecto es hoy. Puedes elegir otro día para hacer pruebas: solo cambia en tu app, mientras actúes como administrador, y vuelve a hoy al cerrarla.",
       h("div",{class:"row", style:"align-items:flex-end"}, h("label",{for:"fakeDay"}, "Hoy es", di),
@@ -3298,6 +3299,48 @@ function visitsCard(){
     !visState.err && none.length ? h("p",{class:"note", style:"margin-top:10px"}, "Sin entrar en este periodo: " + none.join(" · ")) : null);
 }
 
+// ---------- Invitados comunes (solo administrador): añadir, cambiar y quitar. Los teléfonos no están en docs: van por funciones propias ----------
+let comState = {loading:false, tel:null, at:0, err:false};
+function commonsLoad(){ comState.loading = true;
+  return sb.rpc("admin_commons").then(({data, error})=>{ comState = {loading:false, tel: error ? comState.tel : Object.fromEntries(data.map(x=>[x.id, {phone:x.phone, pre:x.full_phone.slice(0, -x.phone.length)}])), at:Date.now(), err:!!error}; scheduleRender(); }); }
+const commonErr = e => { const m = e?.message || ""; return /dup_phone/.test(m) ? "Ese teléfono ya lo tiene otro invitado común" : /bad_phone/.test(m) ? "Revisa el teléfono" : /bad_name/.test(m) ? "Revisa el nombre" : /bad_hcp/.test(m) ? "Pon un handicap válido" : /not_admin/.test(m) ? "Solo el administrador puede hacerlo" : "No se pudo guardar. Revisa la conexión e inténtalo otra vez."; };
+function openCommonEdit(id){                                                        // id: el que se cambia; sin id, uno nuevo
+  const {close, show} = modal("cedit"), x = id ? S.commons[id] : {}, tl = (id && comState.tel?.[id]) || {pre:"34", phone:""};
+  const inp = (k, a) => h("input",{id:"ce-"+k, autocomplete:"off", ...a});
+  const nm = inp("name", {maxlength:"60", placeholder:"Nombre y apellidos", value:x.name || ""}), sh = inp("short", {maxlength:"20", placeholder:"Alvaro G", value:x.short || ""}),
+    pre = inp("pre", {inputmode:"tel", maxlength:"5", value:"+" + tl.pre}), ph = inp("phone", {inputmode:"tel", maxlength:"20", placeholder:"600 000 000", value:tl.phone}),
+    hc = inp("hcp", {type:"number", step:"0.1", inputmode:"decimal", placeholder:"12.4", value:x.hcp ?? ""}), li = inp("lic", {maxlength:"20", autocapitalize:"characters", placeholder:"CM01234567", value:x.license || ""});
+  const go = h("button",{class:"btn", type:"button", style:"flex:1"}, id ? "Guardar" : "Añadir");
+  go.onclick = async () => { const name = nm.value.trim(), v = hc.value === "" ? null : Number(hc.value);
+    if (name.length < 2) return toast("Pon el nombre"); if (ph.value.replace(/\D/g, "").length < 6) return toast("Pon el teléfono sin prefijo");
+    if (hc.validity.badInput || (v != null && (!Number.isFinite(v) || v < -10 || v > 54))) return toast("Pon un handicap válido");
+    go.disabled = true;
+    const short = sh.value.trim() || name.split(/\s+/)[0].slice(0, 20), lic = li.value.replace(/\s+/g, "").toUpperCase();
+    const {data:nid, error} = await sb.rpc("admin_common_save", {p_id:id || null, p_name:name, p_short:short, p_hcp:v, p_license:lic, p_prefix:pre.value, p_phone:ph.value});
+    if (error){ go.disabled = false; return toast(commonErr(error)); }
+    S.commons[nid] = {...x, name, short, hcp:v, license:lic || undefined};            // sin esperar al tiempo real
+    close(); toast(id ? name + " guardado" : name + " añadido a invitados comunes"); commonsLoad(); };
+  show(h("h3",{style:"margin:0 0 10px"}, id ? "Cambiar invitado común" : "Nuevo invitado común"),
+    h("div",{class:"stack"}, h("label",{for:"ce-name"}, "Nombre completo", nm), h("label",{for:"ce-short"}, "Nombre en la app (corto)", sh),
+      h("div",{style:"display:grid;grid-template-columns:76px 1fr;gap:10px"}, h("label",{for:"ce-pre"}, "Prefijo", pre), h("label",{for:"ce-phone"}, "Teléfono sin prefijo", ph)),
+      h("label",{for:"ce-hcp"}, "Handicap (si lo dejas vacío, se pregunta al apuntarlo)", hc), h("label",{for:"ce-lic"}, "Licencia (opcional)", li),
+      id ? null : h("p",{class:"note", style:"margin:0"}, "Entrará en la app con ese teléfono sin prefijo y la contraseña 123456."),
+      h("div",{class:"row"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:close}, "Cancelar"), go)));
+}
+function commonsCard(){
+  if (!comState.loading && Date.now() - comState.at > 60000) commonsLoad();
+  const ids = Object.keys(S.commons).sort((a,b)=>S.commons[a].name.localeCompare(S.commons[b].name, "es"));
+  return card("Invitados comunes", (ids.length === 1 ? "1 invitado" : ids.length + " invitados") + ". Salen en «Invitados comunes» al apuntar o elegir jugadores, y entran en la app con su teléfono sin prefijo y la contraseña 123456.",
+    h("button",{class:"btn", type:"button", disabled:!comState.tel, onclick:()=>openCommonEdit()}, "Añadir invitado común"),
+    comState.err ? h("p",{class:"note"}, "No se pudieron cargar los teléfonos. Recarga la página.") : null,
+    h("div",{class:"stack", style:"gap:10px;margin-top:12px"}, ids.map(id=>{ const x = S.commons[id], tl = comState.tel?.[id], has = x.hcp != null && x.hcp !== "";
+      return h("div",{class:"stack", style:"gap:6px;padding-bottom:10px;border-bottom:1px solid var(--line)"},
+        h("div",{class:"spread"}, h("span",{style:"font-weight:600;min-width:0;overflow-wrap:anywhere"}, x.name), h("span",{class:"chip"}, has ? "hcp " + fmtH(Number(x.hcp)) : "sin hcp")),
+        h("div",{class:"note", style:"margin:0"}, [x.short, tl ? "+" + tl.pre + " " + tl.phone : null, x.license].filter(Boolean).join(" · ")),
+        h("div",{class:"row"}, h("button",{class:"btn ghost small", type:"button", disabled:!comState.tel, onclick:()=>openCommonEdit(id)}, "Cambiar"),
+          confirmBtn("Quitar", "ghost small", async ()=>{ const {error} = await sb.rpc("admin_common_delete", {p_id:id}); if (error) return toast(commonErr(error)); delete S.commons[id]; toast(x.name + " quitado de invitados comunes"); render(); })));})));
+}
+
 // ---------- Acceso a la app (lista de emails autorizados) ----------
 function tempPwCard(){                                                             // contraseña provisional para un jugador que la ha perdido
   const list = Object.entries(S.allowed || {}).sort((a,b)=>(a[1]?.pid ? pname(a[1].pid) : a[0]).localeCompare(b[1]?.pid ? pname(b[1].pid) : b[0], "es"));
@@ -3369,9 +3412,9 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261225101916";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261225103004";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
-  if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
+  if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("cedit") && !document.getElementById("gwiz") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
 setInterval(checkVersion, 10*60000);
 let seenAt = 0, seenOn = false;                                                                     // último uso de la app (lo ve el administrador)
