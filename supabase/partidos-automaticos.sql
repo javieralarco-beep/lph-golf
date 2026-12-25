@@ -26,28 +26,46 @@ language sql volatile set search_path to '' as $$
     || case when cardinality(p_players) = 4 then jsonb_build_object('teams', jsonb_build_array(jsonb_build_array(p_players[1], p_players[2]), jsonb_build_array(p_players[3], p_players[4]))) else '{}'::jsonb end
 $$;
 
+-- Apuntados del día que aún no tienen partido, con su campo (null si no hay) y turno.
+create or replace function private.loose_signups(p_day text) returns table(sid text, pid text, cid text, cname text, sh text, at numeric)
+language sql stable set search_path to '' as $$
+  select s.id, s.data->>'pid', c.id, c.data->>'name', nullif(s.data->>'shift', ''), coalesce((s.data->>'at')::numeric, 0)
+    from public.docs s left join public.docs c on c.col = 'courses' and c.id = s.data->>'courseId'
+   where s.col = 'signups' and s.data->>'date' = p_day
+     and exists (select 1 from public.docs p where p.col in ('players', 'guests') and p.id = s.data->>'pid')
+     and not exists (select 1 from public.docs g where g.col = 'games' and g.data->>'date' = p_day
+                      and coalesce(g.data->>'draw', '') not in ('directo', 'tarjeta') and g.data->'players' ? (s.data->>'pid'))
+$$;
+
 -- Genera los partidos de los apuntados que aún no tienen, por campo y turno y en el orden en que se apuntaron. Se puede repetir sin duplicar.
+-- Con 5 juegan los 4 primeros: el último pasa al otro turno si allí hay hueco (queda algún partido sin completar); si no, sigue apuntado pero sin partido.
 create or replace function private.gen_matches(p_day text, p_by text) returns int
 language plpgsql security definer set search_path to '' as $$
-declare grp record; sizes int[]; v_order int; v_dn int; v_made int := 0; k int; sz int;
+declare grp record; crs record; v_from text; sizes int[]; v_order int; v_dn int; v_made int := 0; k int; sz int;
 begin
   perform pg_advisory_xact_lock(hashtext('lph-partidos'));
   select coalesce(max((data->>'order')::int), 0) into v_order from public.docs where col = 'games' and data->>'date' = p_day;
   select count(*) into v_dn from public.docs s where s.col = 'signups' and s.data->>'date' = p_day
     and exists (select 1 from public.docs p where p.col in ('players', 'guests') and p.id = s.data->>'pid');
+  for crs in
+    select l.cid, count(*) filter (where coalesce(l.sh, 'm') = 'm')::int m, count(*) filter (where l.sh = 't')::int t
+      from private.loose_signups(p_day) l group by l.cid having bool_or(l.sh = 'm') and bool_or(l.sh = 't')
+  loop
+    v_from := case when crs.m = 5 and crs.t % 4 <> 0 and private.split_sizes(crs.t + 1, v_dn) is not null then 'm'
+                   when crs.t = 5 and crs.m % 4 <> 0 and private.split_sizes(crs.m + 1, v_dn) is not null then 't' end;
+    if v_from is null then continue; end if;
+    update public.docs set updated_at = now(), data = data || jsonb_build_object('shift', case v_from when 'm' then 't' else 'm' end, 'movedFrom', v_from)
+     where col = 'signups' and id = (select l.sid from private.loose_signups(p_day) l
+       where l.cid is not distinct from crs.cid and coalesce(l.sh, 'm') = v_from order by l.at desc, l.pid desc limit 1);
+  end loop;
   for grp in
-    with su as (
-      select s.data->>'pid' pid, c.id cid, c.data->>'name' cname, nullif(s.data->>'shift', '') sh, coalesce((s.data->>'at')::numeric, 0) at
-        from public.docs s left join public.docs c on c.col = 'courses' and c.id = s.data->>'courseId'
-       where s.col = 'signups' and s.data->>'date' = p_day
-         and exists (select 1 from public.docs p where p.col in ('players', 'guests') and p.id = s.data->>'pid')
-         and not exists (select 1 from public.docs g where g.col = 'games' and g.data->>'date' = p_day
-                          and coalesce(g.data->>'draw', '') not in ('directo', 'tarjeta') and g.data->'players' ? (s.data->>'pid'))),
+    with su as (select * from private.loose_signups(p_day)),
     two as (select cid, bool_or(sh = 'm') and bool_or(sh = 't') both_sh from su group by cid)
     select su.cid, max(su.cname) cname, case when two.both_sh then coalesce(su.sh, 'm') end sh, array_agg(su.pid order by su.at, su.pid) pids
       from su join two on two.cid is not distinct from su.cid            -- con mañana y tarde, los que no han decidido van por la mañana
      group by su.cid, 3 order by max(su.cname) nulls last, 3
   loop
+    if cardinality(grp.pids) = 5 then grp.pids := grp.pids[1:4]; end if;
     sizes := private.split_sizes(cardinality(grp.pids), v_dn);
     if sizes is null then continue; end if;
     k := 0;
@@ -132,6 +150,6 @@ begin
   return cardinality(sizes);
 end $$;
 
-revoke all on function private.split_sizes(int, int), private.madrid_today(), private.new_match(text, text, text, int, text[], text, text), private.gen_matches(text, text), private.gen_midnight() from public;
+revoke all on function private.split_sizes(int, int), private.madrid_today(), private.loose_signups(text), private.new_match(text, text, text, int, text[], text, text), private.gen_matches(text, text), private.gen_midnight() from public;
 revoke all on function public.gen_today(), public.draw_matches(text, text) from public, anon;
 grant execute on function public.gen_today(), public.draw_matches(text, text) to authenticated;

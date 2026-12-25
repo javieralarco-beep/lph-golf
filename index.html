@@ -812,7 +812,7 @@ function viewDias(dv){
           return h("div",{style:"font-size:15px;font-weight:700;margin:2px 0 0;color:" + (k ? "var(--warn)" : "var(--good)")},
             need + (need === 1 ? " partido" : " partidos") + (sz ? " (" + sz.join(" + ") + ")" : "") + " · ponedores: " + have + " de " + need + (k ? " · falta" + (k === 1 ? " 1" : "n " + k) + " por coger hora" : " · hora cubierta")); })(),
         (()=>{ const pill = s => h("button",{type:"button", class:"apl", title:"Opciones", onclick: canWrite && (me || isAdmin()) ? ()=>signupMenu(s) : null},
-            (S.guests[s.pid] ? pname(s.pid) : short(s.pid)) + (s.booking && !noBook ? " (coge hora)" : ""));
+            (S.guests[s.pid] ? pname(s.pid) : short(s.pid)) + (s.booking && !noBook ? " (coge hora)" : "") + (s.movedFrom && s.shift && s.shift !== s.movedFrom ? " (pasa a la " + SHIFTS[s.shift] + ")" : ""));
           const byShift = list => !list.some(x=>x.shift) ? h("div",{class:"who-row"}, list.map(pill))        // ordenados: mañana, tarde y sin decidir
             : h("div",{class:"stack", style:"gap:4px"}, [["m","Mañana"],["t","Tarde"],[null,"Sin decidir"]].map(([k,l])=>{ const g = list.filter(x=>(x.shift || null) === k);
               return g.length ? h("div",{}, h("div",{style:"font-weight:700;font-size:14px;color:" + (k ? "var(--fg)" : "var(--warn)")}, l + " (" + g.length + ")"), h("div",{class:"who-row"}, g.map(pill))) : null; }));
@@ -833,7 +833,7 @@ function viewDias(dv){
           canWrite && (x.by === me || isAdmin()) ? h("button",{class:"btn ghost small", type:"button", "aria-label":"Borrar comentario", onclick:()=>write(()=>db.doc("notes/"+id).delete(), "Comentario borrado")}, "×") : null))) : null,
         h("div",{class:"row", style:"gap:8px;flex-wrap:wrap"},
           canGen ? h("button",{class:"btn", type:"button", onclick:genToday}, "Generar partidos") : null,
-          d > today ? h("span",{class:"note", style:"align-self:center"}, AUTO_TXT) : null,
+          d > today ? h("span",{class:"note", style:"align-self:center"}, AUTO_TXT, fiveTxt(ss)) : null,
           games.length ? [h("span",{class:"chip ok", style:"align-self:center"}, games.length + (games.length===1 ? " partido generado" : " partidos generados")),
               h("button",{class:"btn", type:"button", onclick:()=>gamesPdf(d, ck, games)}, "Generar PDF"),
               canWrite && canUndoGen(undoable(games)) ? h("button",{class:"btn ghost", type:"button", style:"color:var(--bad)", onclick:()=>undoGen(d, ck, undoable(games))}, "Deshacer y volver a generar") : null] : null,
@@ -911,6 +911,10 @@ function undoGen(d, ck, gs){
 // ---------- Partidos automáticos: los crea la base de datos a las 00:01 del día (supabase/partidos-automaticos.sql), «por preparar» (g.setup) ----------
 const AUTO_TXT = "Los partidos salen solos a las 00:01 del día.";
 const RPC_ERR = {empezado:"Ya hay un partido empezado: no se puede sortear", un_partido:"Solo hay un partido en este campo: no hay nada que sortear", no_cuadra:"Con los que sois no se pueden formar partidos de 3 y 4", sin_partidos:"Ya no hay partidos que sortear"};
+function fiveTxt(ss){                                                               // con 5 en un campo y turno, el último se queda fuera (ss viene por orden de apuntarse)
+  const two = ss.some(s=>s.shift === "m") && ss.some(s=>s.shift === "t"), gs = two ? ["m","t"].map(k=>ss.filter(s=>(s.shift || "m") === k)) : [ss];
+  return gs.filter(l=>l.length === 5).map(l=>" Sois 5" + (two ? " por la " + SHIFTS[l[4].shift || "m"] : "") + ": si no cambia, juegan 4 y " + short(l[4].pid) + ", el último en apuntarse, " + (two ? "pasa al otro turno si hay hueco o se queda sin partido." : "se queda sin partido.")).join("");
+}
 async function rpcGames(fn, args){                                                  // llama a la base y trae los partidos de hoy tal como han quedado
   const {data, error} = await sb.rpc(fn, args);
   if (error){ toast(RPC_ERR[error.message] || errMsg({code: error.code === "42501" ? "invalid_argument" : ""})); db.reload("games"); return null; }
@@ -941,10 +945,48 @@ function drawBox(){                                                             
   if (!canWrite || !(myPid() || isAdmin())) return null;
   const gr = drawGroups(), rest = loose(todayStr()), covered = new Set(gr.flatMap(x=>x.late.map(s=>s.pid))), out = rest.filter(s=>!covered.has(s.pid));
   const bs = gr.map(x=>h("button",{class:"btn", type:"button", onclick:()=>askDraw(x)}, "Sortear partidos" + (gr.length > 1 || x.ck ? " · " + (x.ck ? S.courses[x.ck].name : "campo sin asignar") : "") + (x.sh ? " (" + SHIFTS[x.sh] + ")" : "")));
-  if (out.length) bs.push(h("div",{class:"warn-box"}, h("b",{}, "Sin partido hoy: "), out.map(s=>S.guests[s.pid] ? pname(s.pid) : short(s.pid)).join(", ") + ". ", "Los partidos son de 3 o 4 por campo (de 2 solo si no hay nadie más). ",
+  if (out.length) bs.push(h("div",{class:"warn-box"}, h("b",{}, "Sin partido hoy: "), out.map(s=>S.guests[s.pid] ? pname(s.pid) : short(s.pid)).join(", ").replace(/\.$/, "") + ". ", "Los partidos son de 3 o 4 por campo y turno; con 5 se queda fuera el último en apuntarse. Se le puede añadir a un partido de menos de 4, tocando el partido. ",
     h("div",{style:"margin-top:8px"}, h("button",{class:"btn small", type:"button", onclick:genToday}, "Generar partidos"))));
   return bs.length ? h("div",{class:"stack", style:"margin-bottom:12px"}, bs) : null;
 }
+// ---------- Ampliar un partido incompleto (menos de 4) antes de empezar ----------
+const canAdd = g => canWrite && g.status === "playing" && !isLive(g) && !started(g) && g.players.length < 4 && (canEditGame(g) || (g.date === todayStr() && loose(g.date).some(s=>s.pid === myPid())));   // quien se ha quedado sin partido también puede entrar
+function addTo(game, q, hcp){                                                       // devuelve el partido con un jugador más; las apuestas y el dobles se vuelven a preguntar
+  const d = {...game, players:[...game.players, q], askTeams:true}; delete d.id;
+  for (const k of ["teams","sixPts","noDoubles","noIndiv"]) delete d[k];
+  if (d.players.length === 4) d.teams = [[d.players[0], d.players[1]], [d.players[2], d.players[3]]];
+  if (hcp == null) d.setup = true; else d.hcp = {...game.hcp, [q]:hcp};
+  return d;
+}
+function openAdd(g){
+  const {close, show} = modal("gdrop");
+  const head = (t, back) => h("div",{class:"spread", style:"margin-bottom:10px"}, h("h3",{style:"margin:0"}, t), h("button",{class:"btn ghost small", type:"button", onclick: back || close}, back ? "← Atrás" : "Cerrar"));
+  const enter = async (q, gdoc) => { if (gdoc) S.guests[q] = gdoc; const n = pname(q); let done = false; show(h("p",{style:"font-weight:700"}, "Guardando…"));
+    await write(async ()=>{ const {data, error} = await sb.from("docs").select("id,data").eq("col", "games").eq("data->>date", g.date); if (error) throw new Error(error.message);   // lo guardado de verdad
+      const now = data.find(x=>x.id === g.id)?.data;
+      if (!now || now.status !== "playing" || started(now) || now.players.length >= 4) return toast("El partido ha cambiado. Vuelve a abrirlo");
+      if (data.some(x=>!isLive(x.data) && x.data.players.includes(q))) return toast(n + " ya tiene partido ese día");
+      const ask = now.setup || now.hcpMode === "manual" || Object.values(now.teeBy || {}).some(Boolean), D = ask ? null : hcpFor(now, q);   // a mano o con barras distintas: se vuelven a preguntar
+      if (gdoc) await db.doc("guests/"+q).set(gdoc);
+      const k = g.date + "_" + q, su = {courseId: now.courseId || null, shift: now.shift || S.signups[k]?.shift || null};
+      if (S.signups[k]) await db.doc("signups/"+k).update(su); else await db.doc("signups/"+k).set({date:g.date, pid:q, booking:false, at:Date.now(), by: myPid() || "admin", ...su, ...(gdoc ? {guest:true} : {})});
+      await putGame(g.id, addTo(now, q, D)); done = true; toast(n + " entra en el partido"); });
+    if (gdoc && !done) delete S.guests[q];
+    close(); render(); };
+  const list = () => { const busy = new Set(Object.values(S.games).filter(x=>x.date===g.date && !isLive(x)).flatMap(x=>x.players));
+    const inn = loose(g.date).map(s=>s.pid), oth = activeIds().filter(p=>!busy.has(p) && !inn.includes(p)), b = q => h("button",{class:"btn ghost", type:"button", onclick:()=>enter(q)}, pname(q));
+    show(head("¿A quién añades?"), h("div",{class:"stack"},
+      inn.length ? [h("span",{class:"note", style:"font-weight:700"}, "Apuntados sin partido"), inn.map(b)] : null,
+      Object.keys(S.commons).length ? h("button",{class:"btn", type:"button", onclick:()=>openCommons(g.date, x=>enter(newGid(), guestDoc(x, g.date)))}, "Invitados comunes") : null,
+      h("button",{class:"btn", type:"button", onclick:guest}, "Otro invitado"),
+      oth.length ? [h("span",{class:"note", style:"font-weight:700"}, "Otros jugadores"), oth.map(b)] : null)); };
+  const guest = () => { const nm = h("input",{id:"ga-name", placeholder:"Nombre y apellido"}), hc = h("input",{id:"ga-hcp", type:"number", step:"0.1", inputmode:"decimal", placeholder:"12.4"});
+    show(head("Datos del invitado", list), h("div",{class:"stack"}, h("label",{for:"ga-name"}, "Nombre", nm), h("label",{for:"ga-hcp"}, "Handicap", hc),
+      h("button",{class:"btn", type:"button", onclick:()=>{ const name = nm.value.trim(), v = Number(hc.value); if (!name) return toast("Pon el nombre del invitado");
+        if (hc.value === "" || !Number.isFinite(v) || v < -10 || v > 54) return toast("Pon un handicap válido"); enter(newGid(), guestDoc({name, hcp:v}, g.date)); }}, "Añadir"))); };
+  list();
+}
+const addBtn = g => canAdd(g) ? h("button",{class:"btn ghost", type:"button", onclick:()=>openAdd(g)}, "Añadir jugador (sois " + g.players.length + ")") : null;
 // ---------- Preparar el partido: al abrirlo por primera vez se pregunta campo (si falta), barras y handicap ----------
 const canSetup = g => canEditGame(g) && !isLive(g) && !started(g);
 const teeName = (g, p) => (p && g.teeBy?.[p]) || g.tee || "";
@@ -1003,7 +1045,7 @@ function setupView(g){                                                          
   return [h("div",{class:"row"}, h("button",{class:"btn ghost small", type:"button", onclick:()=>{ openGame = null; render(); }}, "← Partidos"), statusChip(g)),
     card("Partido " + g.order + " · " + (c?.name || "Campo sin asignar"), can ? "Antes de empezar hay que elegir " + (c ? "" : "el campo, ") + "las barras y el handicap." : "Los jugadores del partido todavía no han elegido las barras y el handicap.",
       h("div",{class:"stack"}, h("div",{class:"names", style:"color:var(--fg);font-size:19px;font-weight:700"}, g.players.map(p=>S.guests[p] ? pname(p) : short(p)).join(" · ")), g.teeTime ? h("p",{class:"note", style:"margin:0"}, "Salida " + g.teeTime) : null,
-        can ? h("button",{class:"btn", type:"button", onclick:()=>openSetup(g)}, "Preparar partido") : null)),
+        can ? h("button",{class:"btn", type:"button", onclick:()=>openSetup(g)}, "Preparar partido") : null, addBtn(g))),
     can ? changePlayers(g) : null, can ? card(null, null, act) : null].filter(Boolean);
 }
 // ---------- Invitados comunes: los que se invitan a menudo, con nombre y handicap ya puestos ----------
@@ -2029,6 +2071,7 @@ function scorecard(g){
   if (editable && g.status === "playing" && !started(g) && g.draw !== "tarjeta") out.push(changePlayers(g));   // solo antes de empezar
   const act = h("div",{class:"row"});
   if (editable){
+    if (g.status === "playing" && !isLive(g) && !started(g)) if (canAdd(g)) act.append(addBtn(g));
     if (g.status === "playing" && !isLive(g) && !started(g)) act.append(h("button",{class:"btn ghost", type:"button", onclick:()=>openSetup(g)}, "Cambiar campo, barras o handicap"), h("button",{class:"btn ghost", type:"button", onclick:()=>openDrop(g)}, "Dar de baja o sustituir"));
     if (g.status === "playing" && started(g) && g.players.length > 1) act.append(h("button",{class:"btn ghost", type:"button", onclick:()=>openRetire(g)}, "Retirar a un jugador"));
     const missing = []; for (let i = 0; i < 18; i++) if (g.players.some(p=>needHole(g, p, i))) missing.push(i+1);
@@ -3374,8 +3417,8 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261225111818";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
-async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
+const APP_VER = "v20261225194516";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "v20261225194516"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("cedit") && !document.getElementById("gsetup") && !document.getElementById("sure") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open) location.reload(); } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
 setInterval(checkVersion, 10*60000);
