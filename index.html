@@ -69,6 +69,7 @@ tr.me td{background:var(--soft)}
 .pos-up{color:var(--good)} .pos-dn{color:var(--bad)}
 label{font-size:13px;font-weight:600;color:var(--muted);display:flex;flex-direction:column;gap:4px;min-width:0}
 input,select,textarea{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;min-width:0;max-width:100%}
+.pw{position:relative}.pw input{box-sizing:border-box;width:100%;padding-right:48px}.pw button{position:absolute;right:0;bottom:0;width:44px;height:38px;-webkit-tap-highlight-color:transparent;display:grid;place-items:center;padding:0;border:0;background:none;color:var(--muted);cursor:pointer}.pw button svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 input[type=number]{width:84px;font-variant-numeric:tabular-nums}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .btn{font:inherit;font-weight:600;border:0;border-radius:8px;padding:10px 16px;cursor:pointer;background:var(--accent);color:var(--on-accent);min-height:42px}
@@ -3052,6 +3053,17 @@ function makeDb(){
 }
 
 // ---------- Pantallas de acceso ----------
+function pwField(label, input){                                                    // campo de contraseña con ojo para verla u ocultarla
+  const eye = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>';
+  const btn = h("button",{type:"button", "aria-controls":input.id});
+  const show = on => { input.type = on ? "text" : "password"; btn.innerHTML = eye + (on ? '<path d="M4 4l16 16"/>' : "") + "</svg>";
+    btn.title = on ? "Ocultar contraseña" : "Ver contraseña"; btn.setAttribute("aria-label", btn.title); };
+  btn.addEventListener("pointerdown", e=>e.preventDefault());                       // no quita el foco ni cierra el teclado
+  btn.onclick = () => show(input.type === "password");
+  input.setAttribute("autocapitalize", "none"); input.setAttribute("autocorrect", "off"); input.setAttribute("spellcheck", "false");
+  show(false);
+  return h("div",{class:"pw"}, h("label",{for:input.id}, label, input), btn);
+}
 function authScreen(){
   const msg = authMsg ? h("p",{class:"note", role:"status", style:"color:var(--fg);font-weight:600"}, authMsg) : null;
   const setMode = m => { authMode = m; authMsg = ""; render(); };
@@ -3068,7 +3080,7 @@ function authScreen(){
     const p1 = h("input",{id:"np1", type:"password", autocomplete:"new-password"}), go = h("button",{class:"btn", type:"button"}, "Guardar contraseña");
     go.onclick = () => busy(go, async ()=>{ const {error} = await sb.auth.updateUser({password:p1.value, data:{mustChangePw:false}}); if (error){ authMsg = tr(error); return render(); }
       authMode = null; authMsg = ""; toast("Contraseña cambiada"); history.replaceState(null, "", location.pathname); location.reload(); });
-    return card("Nueva contraseña", (mustPw ? "Has entrado con una contraseña provisional. " : "") + "Escribe la contraseña nueva (mínimo 6 caracteres).", h("div",{class:"stack"}, h("label",{for:"np1"}, "Contraseña nueva", p1), go, msg));
+    return card("Nueva contraseña", (mustPw ? "Has entrado con una contraseña provisional. " : "") + "Escribe la contraseña nueva (mínimo 6 caracteres).", h("div",{class:"stack"}, pwField("Contraseña nueva", p1), go, msg));
   }
   const em = h("input",{id:"aem", type:"email", autocomplete:"email", inputmode:"email", value:authEmail, placeholder:"tu@email.com"});
   em.addEventListener("input", ()=>authEmail = em.value.trim());
@@ -3084,13 +3096,13 @@ function authScreen(){
       if (error){ authMsg = tr(error); return render(); }
       if (!data.session){ authMode = "login"; authMsg = "Cuenta creada. Te hemos enviado un correo para confirmar tu email; pulsa el enlace y luego entra aquí."; render(); } });
     return card("LPH Golf", "Crea tu cuenta con el email que te ha autorizado el administrador. La app sabrá quién eres por tu email.", seg,
-      h("div",{class:"stack", style:"margin-top:12px"}, h("label",{for:"aem"}, "Email", em), h("label",{for:"apw"}, "Contraseña (mínimo 6 caracteres)", pw), go, msg));
+      h("div",{class:"stack", style:"margin-top:12px"}, h("label",{for:"aem"}, "Email", em), pwField("Contraseña (mínimo 6 caracteres)", pw), go, msg));
   }
   const go = h("button",{class:"btn", type:"button"}, "Entrar");
   go.onclick = () => busy(go, async ()=>{ const {error} = await sb.auth.signInWithPassword({email: em.value.trim(), password: pw.value}); if (error){ authMsg = tr(error); render(); } });
   pw.addEventListener("keydown", e=>{ if (e.key === "Enter") go.click(); });
   return card("LPH Golf", "Entra con tu email y contraseña.",                     // solo entrar: las cuentas nuevas y las contraseñas olvidadas las gestiona el administrador
-    h("div",{class:"stack", style:"margin-top:12px"}, h("label",{for:"aem"}, "Email", em), h("label",{for:"apw"}, "Contraseña", pw), go, msg,
+    h("div",{class:"stack", style:"margin-top:12px"}, h("label",{for:"aem"}, "Email", em), pwField("Contraseña", pw), go, msg,
       h("p",{class:"note", style:"margin:4px 0 0;font-size:15px"}, "Si has olvidado la contraseña, contacta con el administrador.")));
 }
 
