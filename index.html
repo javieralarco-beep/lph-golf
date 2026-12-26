@@ -331,7 +331,8 @@ function shuffle(a){ a = [...a]; for (let i = a.length-1; i > 0; i--){ const j =
 
 // ================= Estado =================
 const S = {players:{}, courses:{}, games:{}, signups:{}, links:{}, seasons:{}, days:{}, admins:{}, guests:{}, notes:{}, xrounds:{}, pools:{}, sidebets:{}, ansee:{}, commons:{}, config:null, aviso:null};
-const inv = {cred:null, data:null, busy:false, err:false, tab:"card"};                // invitado común que ha entrado con su teléfono (data: lo que devuelve guest_card)
+const INV_TOKEN = new URLSearchParams(location.search).get("inv");
+const inv = {data:null, busy:false, err:false, tab:"card", dead:null, hole:null, pend:{}, sending:false};   // invitado común que ha entrado con su enlace (data: lo que devuelve guest_day; pend: golpes sin guardar todavía)
 const MAX_ADMINS = 8;
 const loaded = new Set(); const NEED = ["players","courses","games","signups","links","seasons","config"];
 let authMode = null, authEmail = "", authMsg = "", booted = false;
@@ -1080,7 +1081,7 @@ function setupView(g){                                                          
 }
 // ---------- Invitados comunes: los que se invitan a menudo, con nombre y handicap ya puestos ----------
 const newGid = () => "g_" + Date.now().toString(36) + Math.random().toString(36).slice(2,6);
-const guestDoc = (x, date) => ({name:x.name, hcp:x.hcp, date, by: myPid() || "admin", at: Date.now(), ...(x.cg ? {cg:x.cg, short:x.short} : {})});   // cg: id del invitado común; con él ve su tarjeta al entrar con su teléfono
+const guestDoc = (x, date) => ({name:x.name, hcp:x.hcp, date, by: myPid() || "admin", at: Date.now(), ...(x.cg ? {cg:x.cg, short:x.short} : {})});   // cg: id del invitado común; con él se le puede mandar el enlace de su partido
 const commonBusy = d => new Set(Object.values(S.signups).filter(s=>s.date===d && S.guests[s.pid]?.cg).map(s=>S.guests[s.pid].cg));   // comunes ya apuntados ese día
 function commonList(busy, pick){                                                    // listado de invitados comunes; al que no tiene handicap se le pregunta
   const box = h("div",{class:"stack"});
@@ -1501,7 +1502,8 @@ function viewPartida(dv){
   const open = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g => canSee(g) && (g.date === today || (g.draw === "tarjeta" && g.status === "playing" && g.players.includes(me))))   // solo los de hoy, y mis tarjetas sin partido de otros días que estén a medias
     .sort((a,b)=> (b.players.includes(me)?1:0)-(a.players.includes(me)?1:0) || b.date.localeCompare(a.date) || byTee(a, b));
   const live = h("div",{class:"stack"}, h("button",{class:"btn", type:"button", onclick:()=>{ location.hash = "#dias"; }}, "Apuntarme otro día"), liveBox(), cardBox());   // abajo: apuntarse, partido en directo y tarjeta suelta
-  if (!open.length) return [card("Partidos de hoy", null, h("p",{class:"empty"}, "Hoy no hay partidos. " + AUTO_TXT + " También puedes crear aquí un partido en directo."), drawBox(), live), ...partidaNews(dv), fieldBtn()];
+  const links = guestLinksBox();
+  if (!open.length) return [card("Partidos de hoy", null, h("p",{class:"empty"}, "Hoy no hay partidos. " + AUTO_TXT + " También puedes crear aquí un partido en directo."), drawBox(), live), links, ...partidaNews(dv), fieldBtn()];
   return [card("Partidos de hoy", "Toca un partido para meter los resultados hoyo a hoyo.", drawBox(),
     h("div",{class:"stack"}, open.map(g=>{
       const c = courseOf(g), calc = gameCalc(g, c);
@@ -1509,7 +1511,7 @@ function viewPartida(dv){
         h("div",{class:"spread"}, h("h3",{}, (g.draw === "tarjeta" ? "Tarjeta" : "Partido " + g.order) + " · " + (c?.name || (g.setup ? "Campo sin asignar" : "Campo")) + (g.date !== today ? " · " + fmtDate(g.date) : "")), statusChip(g)),
         h("div",{class:"names", style:"color:var(--fg);font-size:17px"}, g.players.map((p,i)=>[i ? " · " : "", h("b",{}, short(p))])),
         g.players.includes(me) ? h("span",{class:"chip flag", style:"align-self:flex-start"},"Tu partido") : null);
-    })), (()=>{ const mg = open.find(g=>g.players.includes(me) && g.status === "playing" && !isLive(g) && !g.setup); return mg ? sideCard(mg, me) : null; })(), h("div",{style:"margin-top:12px"}, live)), ...partidaNews(dv), fieldBtn()];
+    })), (()=>{ const mg = open.find(g=>g.players.includes(me) && g.status === "playing" && !isLive(g) && !g.setup); return mg ? sideCard(mg, me) : null; })(), h("div",{style:"margin-top:12px"}, live)), links, ...partidaNews(dv), fieldBtn()];
 }
 function statusChip(g){ return g.setup ? h("span",{class:"chip warn"},"Por preparar") : g.status==="validated" ? h("span",{class:"chip ok"},"Terminado") : g.status==="finished" ? h("span",{class:"chip warn"},"Terminado, falta validar") : h("span",{class:"chip"},"En juego"); }
 
@@ -2117,12 +2119,12 @@ function scorecard(g){
     const missing = []; for (let i = 0; i < 18; i++) if (g.players.some(p=>needHole(g, p, i))) missing.push(i+1);
     if (g.status === "playing" && missing.length) act.append(h("button",{class:"btn", type:"button", disabled:true}, "Terminar partido"),
       h("p",{class:"note", style:"flex-basis:100%"}, "Solo se puede terminar con los 18 hoyos completos. Faltan: " + missing.join(", ") + ". Si alguien se va, pulsa «Retirar a un jugador». Si no vais a acabar ninguno, eliminad el partido."));
-    if (g.status === "playing" && !missing.length) act.append(h("button",{class:"btn", type:"button", onclick:()=> write(()=>db.doc("games/"+g.id).update({status:"validated", finishedBy: me || "admin", finishedAt:Date.now(), validatedBy: me || "admin", validatedAt:Date.now()}), "Partido terminado")}, "Terminar partido"));
+    if (g.status === "playing" && !missing.length) act.append(h("button",{class:"btn", type:"button", onclick: async ()=>{ if (await write(()=>db.doc("games/"+g.id).update({status:"validated", finishedBy: me || "admin", finishedAt:Date.now(), validatedBy: me || "admin", validatedAt:Date.now()}), "Partido terminado")) waResults(g.id); }}, "Terminar partido"));
     if (g.status === "finished"){
       const peña = g.players.filter(p=>S.players[p]);
       const soloInv = peña.length === 1 && peña[0] === me;                            // único jugador del grupo, el resto invitados
       const canVal = (me && me !== g.finishedBy) || (isAdmin() && (me !== g.finishedBy || g.reopenedBy)) || soloInv;   // tras una disputa el administrador puede cerrarla él mismo
-      const doVal = () => write(()=>db.doc("games/"+g.id).update({status:"validated", validatedBy: me || "admin", validatedAt:Date.now()}), "Partido validado");
+      const doVal = async () => { if (await write(()=>db.doc("games/"+g.id).update({status:"validated", validatedBy: me || "admin", validatedAt:Date.now()}), "Partido validado")) waResults(g.id); };
       const vb = h("button",{class:"btn", type:"button", onclick:()=>{
         if (!soloInv) return doVal();
         const ask = h("div",{class:"stack", role:"alert", style:"flex-basis:100%;gap:8px;padding:10px 12px;border-radius:10px;background:var(--soft);border:1px solid var(--line)"},
@@ -2451,7 +2453,14 @@ function dayPdf(d, rows, diff){                                                 
   savePdf(pdfBytes(pages, W, H), "clasificacion-LPH-" + d + ".pdf");
   toast("PDF de la clasificación generado");
 }
-function gamePdf(g){                                                               // PDF del partido: tarjeta (ida y vuelta), minipool, resumen de match play, cuentas y gráfico; números muy grandes
+async function waResults(id){                                                        // al terminar un partido con invitados comunes: el servidor les manda por WhatsApp el mismo PDF que «Generar PDF» (supabase/functions/wa-invitados)
+  const g = S.games[id]; if (!sb || !g || !g.players.some(p=>{ const k = S.commons[S.guests[p]?.cg]; return k && !k.noResults; }) || !courseReady(courseOf(g))) return;
+  try { let b = ""; for (const x of gamePdf({id, ...g}, true)) b += String.fromCharCode(x);
+    const {data, error} = await sb.functions.invoke("wa-invitados", {body:{game:id, pdf:btoa(b)}});
+    if (data?.sent) toast(data.sent === 1 ? "Resultados enviados al invitado por WhatsApp" : "Resultados enviados a los invitados por WhatsApp");
+    else if (error || data?.failed) toast("No se han podido mandar los resultados al invitado por WhatsApp"); } catch { toast("No se han podido mandar los resultados al invitado por WhatsApp"); }
+}
+function gamePdf(g, toGuest){                                                                // PDF del partido: tarjeta (ida y vuelta), minipool, resumen de match play, cuentas y gráfico; números muy grandes
   const c = courseOf(g), calc = gameCalc(g, c), W = 842, H = 595, M = 24;
   const enc = t => String(t).normalize("NFC").replace(/−/g, "-").replace(/€/g, "\x80").replace(/–/g, "\x96").replace(/[^\x20-\xff]/g, "?").replace(/[\\()]/g, m=>"\\" + m);
   const CW = {" ":.278, ",":.278, ".":.278, "-":.333, "+":.584, "€":.556, "(":.333, ")":.333, "–":.556, "i":.278, "l":.278, "j":.278, "t":.333, "f":.333, "r":.389, "I":.278, "m":.889, "w":.778, "M":.833, "W":.944};
@@ -2482,7 +2491,7 @@ function gamePdf(g){                                                            
       const fin = stbFin(g, p), md = i => medalOf(g, p, c, i) || 0, pts = i => calc.holes[p][i] || 0;
       const sumM = ([a,b]) => { let t = 0, any = false; for (let i = a; i < b; i++) if (g.scores?.[p]?.[i+1] != null){ t += md(i); any = true; } return any ? t : ""; };
       const sumP = ([a,b]) => { let t = 0; for (let i = a; i < b; i++) t += pts(i); return t; };
-      ops += T(M, y, short(p), {s:24}) + T(M, y - 26, "hcp " + fmtH(g.hcp?.[p]) + (retOf(g, p) ? " · ret." : ""), {s:16, c:GREY});
+      ops += T(M, y, toGuest ? short(p).replace(invTag(p), "") : short(p), {s:24}) + T(M, y - 26, "hcp " + fmtH(g.hcp?.[p]) + (retOf(g, p) ? " · ret." : ""), {s:16, c:GREY});
       if (fin != null) ops += T(cx(0), y, "Solo Stableford final: " + fin + " pts", {s:24});
       else cols.forEach((col, k) => {
         if (col.sum){ ops += TC(cx(k), cw, y, sumM(col.sum), {s:36}) + TC(cx(k), cw, y - 28, sumP(col.sum), {s:22, c:GREEN}); return; }
@@ -2541,13 +2550,14 @@ function gamePdf(g){                                                            
     const X = k => x0 + (x1 - x0) * k / N, Y = v => yb + (yt - yb) * (v - lo) / (hi - lo);
     for (let v = lo; v <= hi + 1e-9; v += step){ ops += L(x0, Y(v), x1, Y(v), v === 0 ? "0.3" : "0.85", v === 0 ? 1.4 : 0.6) + TR(x0 - 8, Y(v) - 6, eur(Math.round(v*100)/100).replace("+",""), {s:18}); }
     for (let k = 0; k <= N; k++){ const lb = k ? ser.hn(k) : "S"; ops += TC(X(k) - 14, 28, yb - 22, lb, {s:lb > 9 ? 15 : 18}); }
-    const COL = ["0.145 0.49 0.878", "0.957 0.447 0.188", "0 0.722 0.58", "0.608 0.318 0.878"], me = myPid();
+    const COL = ["0.145 0.49 0.878", "0.957 0.447 0.188", "0 0.722 0.58", "0.608 0.318 0.878"], me = toGuest ? null : myPid();
     const order = g.players.map((p,i)=>({p,i})).sort((a,b)=>(a.p===me?1:0)-(b.p===me?1:0));
     for (const {p, i} of order){ const pts = ser.val[p]; if (!pts.length) continue;
       ops += COL[i % 4] + " RG " + (p === me ? 5 : 2.6) + " w 1 J 1 j " + pts.map((q,k)=>X(q.d).toFixed(1) + " " + Y(q.v).toFixed(1) + (k ? " l" : " m")).join(" ") + " S\n"; }
     g.players.forEach((p, i) => { const ly = yt - 14 - i * 70, lst = ser.val[p][ser.val[p].length - 1]?.v || 0;
       ops += COL[i % 4] + " RG " + (p === me ? 5 : 3) + " w " + (x1 + 14) + " " + (ly + 7) + " m " + (x1 + 38) + " " + (ly + 7) + " l S\n" + T(x1 + 44, ly, short(p) + (p === me ? " (tú)" : ""), {s:22}) + T(x1 + 44, ly - 28, eur(lst), {s:26, c: col$(lst)}); }); }
   pages.push(ops);
+  if (toGuest) return pdfBytes(pages, W, H);                                         // el mismo PDF, para mandárselo al invitado: sin guardarlo aquí ni marcar a nadie como «tú»
   savePdf(pdfBytes(pages, W, H), "partido-LPH-" + g.date + (g.order ? "-" + g.order : "") + ".pdf");
   toast("PDF del partido generado");
 }
@@ -3058,7 +3068,9 @@ document.querySelector("main").addEventListener("scroll", placeShot, {passive:tr
 addEventListener("resize", placeShot);
 function render(){
   const k = current();
+  if (inv.dead){ guestDead(); return; }
   if (inv.data){ guestRender(); return; }
+  if (INV_TOKEN){ $view.replaceChildren(card("LPH Golf", "Cargando tu partido…")); return; }
   if (authMode === "newpass" || !db){ document.getElementById("tabs").replaceChildren(); $view.replaceChildren(authScreen()); return; }
   if (!NEED.some(n=>!loaded.has(n))) autoLink();
   if (NEED.some(n=>!loaded.has(n))){ renderTabs(k); $view.replaceChildren(h("section",{class:"card"}, h("p",{class:"empty"},"Cargando datos del grupo…"))); return; }
@@ -3130,34 +3142,87 @@ function makeDb(){
   };
 }
 
-// ---------- Entrada de invitados comunes: teléfono sin prefijo y contraseña. Solo ven, sin tocar nada, su tarjeta y el ranking del día en que juegan ----------
-// No tienen cuenta ni leen la tabla de datos: guest_card() comprueba el teléfono y devuelve solo lo de hoy, y nada si no juega
-const INV_KEY = "lph-inv";
-const phoneOf = t => /^[+\d][\d\s().-]{6,}$/.test(t) ? t.replace(/\D/g, "").replace(/^00/, "") : null;
-async function guestLoad(cred){                                                     // "ok", "bad" (no coincide) o "net"
-  const {data, error} = await sb.rpc("guest_card", {p_phone:cred.t, p_pass:cred.p});
-  if (error) return "net"; if (!data?.ok) return "bad";
-  inv.cred = cred; inv.data = data; return "ok"; }
-async function guestEnter(cred){
-  const r = await guestLoad(cred); if (r !== "ok") return r;
-  try { localStorage.setItem(INV_KEY, JSON.stringify(cred)); } catch {}
-  authMode = null; authMsg = ""; render(); return r; }
-function guestExit(){ try { localStorage.removeItem(INV_KEY); } catch {} location.replace(location.pathname); }
+// ---------- Enlace de los invitados comunes (?inv=…): sin contraseña. Ven y rellenan la tarjeta de su partido y ven el ranking del día ----------
+// No tienen cuenta ni leen la tabla de datos: guest_day() y guest_score() comprueban el enlace, que solo vale el día en que juegan (supabase/enlace-invitados.sql)
+try { localStorage.removeItem("lph-inv"); } catch {}                               // de la entrada antigua con teléfono y contraseña
+const pendKey = "lph-inv-pend-" + INV_TOKEN;
+async function guestLoad(){                                                         // "ok", "bad" (el enlace no vale) o "net"
+  try { const {data, error} = await sb.rpc("guest_day", {p_token:INV_TOKEN});
+    if (error) return "net"; if (!data?.ok) return "bad"; inv.data = data; return "ok"; } catch { return "net"; } }
+async function guestStart(){
+  try { inv.pend = JSON.parse(localStorage.getItem(pendKey)) || {}; } catch {}      // golpes que se quedaron sin guardar al cerrar
+  const r = await guestLoad(); inv.dead = r === "ok" ? null : r; render(); guestSend(); }
 async function guestRefresh(){ if (!inv.data || inv.busy || document.visibilityState !== "visible") return; inv.busy = true;
-  try { const r = await guestLoad(inv.cred); if (r === "bad") return guestExit(); inv.err = r === "net"; } catch { inv.err = true; } finally { inv.busy = false; } render(); }
-setInterval(guestRefresh, 20000);
-document.addEventListener("visibilitychange", guestRefresh);
+  try { await guestSend(); const r = await guestLoad(); if (r === "bad"){ inv.data = null; inv.dead = "bad"; } inv.err = r === "net"; } finally { inv.busy = false; } render(); }
+if (INV_TOKEN){ setInterval(guestRefresh, 20000); document.addEventListener("visibilitychange", guestRefresh); }
+const GUEST_NO = {closed:"El partido ya está terminado. No se ha guardado", setup:"Falta preparar el partido en la app. No se ha guardado", bets:"Antes del primer golpe, un jugador de la app tiene que elegir las apuestas y el dobles. No se ha guardado"};
+const pendSave = () => { try { Object.keys(inv.pend).length ? localStorage.setItem(pendKey, JSON.stringify(inv.pend)) : localStorage.removeItem(pendKey); } catch {} };
+async function guestSend(){                                                         // de uno en uno; sin cobertura se quedan apuntados y se reintenta
+  if (inv.sending) return; inv.sending = true;
+  try { let e; while ((e = Object.entries(inv.pend)[0])){ const [k, x] = e;
+      const {data, error} = await sb.rpc("guest_score", {p_token:INV_TOKEN, p_game:x.g, p_player:x.p, p_hole:x.h, p_strokes:x.v});
+      if (error){ inv.err = true; break; }
+      if (data !== "ok") toast(GUEST_NO[data] || "No se ha podido guardar ese resultado");
+      else { const g = inv.data?.games.find(y=>y.id === x.g); if (g){ ((g.scores ||= {})[x.p] ||= {})[x.h] = x.v; ((g.scoreBy ||= {})[x.p] ||= {})[x.h] = inv.data.me; } }
+      if (inv.pend[k] === x) delete inv.pend[k];                                    // si se ha corregido mientras se guardaba, falta mandar lo nuevo
+      pendSave(); }
+  } catch { inv.err = true; } finally { inv.sending = false; } render(); }
+function guestSet(g, p, h, v){ inv.pend[g.id + "|" + p + "|" + h] = {g:g.id, p, h, v}; pendSave(); render(); guestSend(); }
+function guestDead(){
+  document.getElementById("who").textContent = ""; document.getElementById("tabs").replaceChildren(); document.getElementById("logout").hidden = true;
+  $view.replaceChildren(inv.dead === "net" ? card("Sin conexión", "No se ha podido cargar tu partido.", h("button",{class:"btn", type:"button", onclick:()=>location.reload()}, "Reintentar"))
+    : card("Este enlace ya no vale", "Cada enlace sirve solo para el día del partido. Pide uno nuevo a quien te invitó."));
+}
 function guestRender(){
-  const d = inv.data, lo = document.getElementById("logout"); lo.hidden = false; lo.onclick = guestExit;
+  const d = inv.data; document.getElementById("logout").hidden = true;
   document.getElementById("who").textContent = d.name; document.getElementById("tabs").replaceChildren();
   S.courses = d.courses || {}; S.games = {}; S.players = {}; S.guests = {};
   for (const {id, ...g} of d.games) S.games[id] = g;
+  for (const x of Object.values(inv.pend)) if (S.games[x.g]) localScore(x.g, x.p, x.h, x.v, d.me);
   for (const [p, x] of Object.entries(d.who || {})) (x.guest ? S.guests : S.players)[p] = x;
-  const y = $view.closest("main").scrollTop, mine = d.games.filter(g=>d.mine.includes(g.id)), tab = (v, l) => h("button",{type:"button", "aria-pressed":String(inv.tab===v), onclick:()=>{ inv.tab = v; render(); }}, l);
-  $view.replaceChildren(...[inv.err ? h("div",{class:"warn-box", role:"status"}, "Sin conexión. Se ve lo último que llegó.") : null,
-    ...(mine.length ? [h("section",{class:"card"}, h("div",{class:"seg", role:"group", "aria-label":"Qué ver"}, tab("card", "Mi tarjeta"), tab("rank", "Ranking hoy"))), ...(inv.tab === "rank" ? [dayRankCard(d.date, null)] : mine.map(guestCard))]
-      : [card("Hoy no tienes partido", null, h("p",{class:"empty"}, "El día que juegues verás aquí tu tarjeta y el ranking del día."))])].filter(Boolean));
+  const y = $view.closest("main").scrollTop, mine = d.mine.map(id=>({id, ...S.games[id]})), tab = (v, l) => h("button",{type:"button", "aria-pressed":String(inv.tab===v), onclick:()=>{ inv.tab = v; render(); }}, l);
+  const left = Object.keys(inv.pend).length;
+  $view.replaceChildren(...[inv.err ? h("div",{class:"warn-box", role:"status"}, "Sin conexión. " + (left ? (left === 1 ? "Hay 1 resultado" : "Hay " + left + " resultados") + " sin guardar; se guardará solo cuando vuelva." : "Se ve lo último que llegó.")) : null,
+    ...(mine.length ? [h("section",{class:"card"}, h("div",{class:"seg", role:"group", "aria-label":"Qué ver"}, tab("card", "Mi tarjeta"), tab("rank", "Ranking hoy"))), ...(inv.tab === "rank" ? [dayRankCard(d.date, null)] : mine.flatMap(g=>[guestHole(g), guestCard(g)]))]
+      : [d.today ? card("Hoy no tienes partido", null, h("p",{class:"empty"}, "Cuando salga tu partido de hoy, lo verás aquí."))
+                 : card("Tu partido es el " + fmtDay(d.date), null, h("p",{class:"empty"}, "Abre este mismo enlace ese día: podrás meter los golpes en la tarjeta de tu partido y ver el ranking del día."))])].filter(Boolean));
   $view.closest("main").scrollTop = y;
+}
+function guestHole(g){                                                              // meter los golpes hoyo a hoyo, de todos los del partido
+  const c = courseOf(g); if (g.status !== "playing" || !courseReady(c)) return null;
+  if (g.setup) return card("Falta preparar el partido", null, h("p",{class:"empty"}, "Un jugador de la app tiene que elegir las barras y el handicap. Después podrás meter los golpes aquí."));
+  if (g.askTeams && !started(g)) return card("Falta empezar el partido", null, h("p",{class:"empty"}, "Un jugador de la app tiene que elegir las apuestas y el dobles, y meter el primer golpe. Después podrás meter los golpes aquí."));
+  const ord = holeOrder(g), inp = p => stbFin(g, p) == null, val = (p, i) => g.scores?.[p]?.[i+1];
+  if (inv.hole == null){ const k = ord.findIndex(i=>g.players.some(p=>inp(p) && !retAt(g, p, i) && val(p, i) == null)); inv.hole = k < 0 ? 17 : k; }   // al abrir, el primero sin completar
+  const hole = ord[inv.hole], calc = gameCalc({...g, hcp:g.hcp || {}, noIndiv:true, noDoubles:true}, c), txt = v => v == null ? "" : v === PICK ? "X" : String(v);
+  const go = n => { inv.hole = n; render(); };
+  return h("section",{class:"card"},
+    h("div",{class:"hole-head"}, h("div",{class:"n"}, "Hoyo " + (hole+1)), h("div",{class:"meta"}, "Par " + c.par[hole] + " · índice " + c.si[hole])),
+    g.players.map(p=>{ const v = val(p, hole), by = g.scoreBy?.[p]?.[hole+1], pt = calc.holes[p][hole];
+      const set = nv => { if (nv === v) return; if (v != null && by && by !== inv.data.me) return askSure("Vas a cambiar un resultado que metió " + (S.players[by] || S.guests[by] ? pname(by) : "otro jugador") + " (" + txt(v) + " → " + txt(nv) + "). ¿Seguro?", ()=>guestSet(g, p, hole+1, nv)); guestSet(g, p, hole+1, nv); };
+      return h("div",{class:"prow"}, h("div",{class:"pn"}, h("span",{title:pname(p)}, short(p)), h("small",{}, inv.pend[g.id + "|" + p + "|" + (hole+1)] ? "Guardando…" : pt == null ? "" : pt === 1 ? "1 punto" : pt + " puntos")),
+        !inp(p) || retAt(g, p, hole) ? h("span",{class:"chip"}, inp(p) ? "Retirado" : "Solo resultado final")
+          : h("button",{type:"button", class:"kp-box-btn", "aria-label":"Meter golpes de " + pname(p), onclick:()=>openKeypad(short(p), txt(v), set, hole+1)}, txt(v))); }),
+    h("div",{class:"row", style:"margin-top:12px"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", disabled:inv.hole === 0, onclick:()=>go(inv.hole - 1)}, "Hoyo anterior"),
+      h("button",{class:"btn", type:"button", style:"flex:1", disabled:inv.hole === 17, onclick:()=>go(inv.hole + 1)}, "Hoyo siguiente")));
+}
+const guestUrls = {};                                                               // invitado del día -> su enlace, ya pedido
+function guestLinksBox(){                                                           // en Partidos, para administradores: mandar su enlace a cada invitado común apuntado
+  if (!canBeAdmin()) return null;
+  const today = realToday(), on = (d, p) => Object.values(S.signups).some(s=>s.pid === p && s.date === d) || Object.values(S.games).some(g=>g.date === d && g.players.includes(p));
+  const list = Object.entries(S.guests).filter(([id, x])=>x.cg && x.date >= today && on(x.date, id)).sort((a,b)=>a[1].date.localeCompare(b[1].date) || a[1].name.localeCompare(b[1].name, "es"));
+  if (!list.length) return null;
+  const copy = async url => { try { await navigator.clipboard.writeText(url); toast("Enlace copiado. Pégalo donde quieras"); } catch { toast("Mantén pulsado el enlace para copiarlo"); } };
+  const send = async (x, url) => { if (navigator.share) try { return await navigator.share({title:"LPH Golf", text:"Tu tarjeta y el ranking de LPH Golf, " + fmtDay(x.date) + ":", url}); } catch(e){ if (e?.name === "AbortError") return; } await copy(url); };
+  return card("Enlaces para invitados", "Mándale a cada invitado común su enlace. Sin contraseña, el día que juega puede meter los golpes de su partido y ver el ranking de hoy. Quien tenga el enlace puede usarlo; deja de valer al acabar el día.",
+    h("div",{class:"stack", style:"gap:10px"}, list.map(([id, x])=>{ const url = guestUrls[id];
+      const b = h("button",{class:"btn ghost small", type:"button"}, "Mandar enlace");
+      b.onclick = async ()=>{ if (url) return send(x, url); b.disabled = true;
+        const {data, error} = await sb.rpc("guest_link", {p_guest:id}); b.disabled = false;
+        if (error || !data) return toast("No se pudo crear el enlace. Revisa la conexión");
+        guestUrls[id] = location.origin + "/?inv=" + data; render(); await send(x, guestUrls[id]); };
+      return h("div",{class:"stack", style:"gap:4px"}, h("div",{class:"spread"}, h("div",{style:"min-width:0"}, h("b",{}, x.name), h("div",{class:"note", style:"margin:0"}, x.date === today ? "Hoy" : fmtDay(x.date))), b),
+        url ? h("p",{class:"note", style:"margin:0;overflow-wrap:anywhere;user-select:all;-webkit-user-select:all"}, url) : null); })));
 }
 function guestCard(g0){
   const g = {...g0, hcp:g0.hcp || {}, noIndiv:true, noDoubles:true}, c = courseOf(g), t = c?.name || "Campo";
@@ -3225,12 +3290,11 @@ function authScreen(){
       h("div",{class:"stack", style:"margin-top:12px"}, h("label",{for:"aem"}, "Email", em), pwField("Contraseña (mínimo 6 caracteres)", pw), go, msg));
   }
   const go = h("button",{class:"btn", type:"button"}, "Entrar");
-  go.onclick = () => busy(go, async ()=>{ const tel = phoneOf(em.value.trim());
-    if (tel){ const r = await guestEnter({t:tel, p:pw.value}); if (r !== "ok"){ authMsg = r === "bad" ? "Teléfono o contraseña incorrectos." : "No se pudo entrar. Revisa la conexión."; render(); } return; }
+  go.onclick = () => busy(go, async ()=>{
     const {error} = await sb.auth.signInWithPassword({email: em.value.trim(), password: pw.value}); if (error){ authMsg = tr(error); render(); } });
   pw.addEventListener("keydown", e=>{ if (e.key === "Enter") go.click(); });
-  return card("LPH Golf", "Entra con tu email y contraseña. Si eres invitado, con tu teléfono sin prefijo.",                     // solo entrar: las cuentas nuevas y las contraseñas olvidadas las gestiona el administrador
-    h("div",{class:"stack", style:"margin-top:12px"}, h("label",{for:"aem"}, "Email o teléfono", em), pwField("Contraseña", pw), go, msg,
+  return card("LPH Golf", "Entra con tu email y contraseña.",                     // solo entrar: las cuentas nuevas y las contraseñas olvidadas las gestiona el administrador
+    h("div",{class:"stack", style:"margin-top:12px"}, h("label",{for:"aem"}, "Email", em), pwField("Contraseña", pw), go, msg,
       h("p",{class:"note", style:"margin:4px 0 0;font-size:15px"}, "Si has olvidado la contraseña, contacta con el administrador.")));
 }
 
@@ -3369,19 +3433,25 @@ function openCommonEdit(id){                                                    
     h("div",{class:"stack"}, h("label",{for:"ce-name"}, "Nombre completo", nm), h("label",{for:"ce-short"}, "Nombre en la app (corto)", sh),
       h("div",{style:"display:grid;grid-template-columns:76px 1fr;gap:10px"}, h("label",{for:"ce-pre"}, "Prefijo", pre), h("label",{for:"ce-phone"}, "Teléfono sin prefijo", ph)),
       h("label",{for:"ce-hcp"}, "Handicap (si lo dejas vacío, se pregunta al apuntarlo)", hc), h("label",{for:"ce-lic"}, "Licencia (opcional)", li),
-      id ? null : h("p",{class:"note", style:"margin:0"}, "Entrará en la app con ese teléfono sin prefijo y la contraseña 123456."),
       h("div",{class:"row"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:close}, "Cancelar"), go)));
+}
+function waToggle(id, k, label){                                                    // qué se le manda solo por WhatsApp; de entrada, todo
+  const x = S.commons[id], on = !x[k], what = k === "noLink" ? "el enlace del partido" : "los resultados";
+  return h("button",{class:"btn small" + (on ? "" : " ghost"), type:"button", "aria-pressed":String(on), title:(on ? "Recibe " : "No recibe ") + what, onclick:()=>
+    write(()=>db.doc("commons/"+id).update({[k]:on}), x.name + ": " + (on ? "ya no recibirá " : "recibirá ") + what)}, label + (on ? ": sí" : ": no"));
 }
 function commonsCard(){
   if (!comState.loading && Date.now() - comState.at > 60000) commonsLoad();
   const ids = Object.keys(S.commons).sort((a,b)=>S.commons[a].name.localeCompare(S.commons[b].name, "es"));
-  return card("Invitados comunes", (ids.length === 1 ? "1 invitado" : ids.length + " invitados") + ". Salen en «Invitados comunes» al apuntar o elegir jugadores, y entran en la app con su teléfono sin prefijo y la contraseña 123456.",
+  return card("Invitados comunes", (ids.length === 1 ? "1 invitado" : ids.length + " invitados") + ". Salen en «Invitados comunes» al apuntar o elegir jugadores. El día que juegan reciben por WhatsApp a las 8:30 el enlace de su partido y, al terminarlo, el PDF del partido, con las cuentas de las apuestas. Toca «Enlace» o «Resultados» para dejar de mandárselo.",
     h("button",{class:"btn", type:"button", disabled:!comState.tel, onclick:()=>openCommonEdit()}, "Añadir invitado común"),
     comState.err ? h("p",{class:"note"}, "No se pudieron cargar los teléfonos. Recarga la página.") : null,
     h("div",{class:"stack", style:"gap:10px;margin-top:12px"}, ids.map(id=>{ const x = S.commons[id], tl = comState.tel?.[id], has = x.hcp != null && x.hcp !== "";
       return h("div",{class:"stack", style:"gap:6px;padding-bottom:10px;border-bottom:1px solid var(--line)"},
         h("div",{class:"spread"}, h("span",{style:"font-weight:600;min-width:0;overflow-wrap:anywhere"}, x.name), h("span",{class:"chip"}, has ? "hcp " + fmtH(Number(x.hcp)) : "sin hcp")),
         h("div",{class:"note", style:"margin:0"}, [x.short, tl ? "+" + tl.pre + " " + tl.phone : null, x.license].filter(Boolean).join(" · ")),
+        h("div",{class:"row"}, waToggle(id, "noLink", "Enlace"), waToggle(id, "noResults", "Resultados")),
+        x.optOut && (x.noLink || x.noResults) ? h("p",{class:"note", style:"margin:0"}, "Contestó «no más» el " + fmtDate(ymd(new Date(x.optOut))) + ".") : null,
         h("div",{class:"row"}, h("button",{class:"btn ghost small", type:"button", disabled:!comState.tel, onclick:()=>openCommonEdit(id)}, "Cambiar"),
           confirmBtn("Quitar", "ghost small", async ()=>{ const {error} = await sb.rpc("admin_common_delete", {p_id:id}); if (error) return toast(commonErr(error)); delete S.commons[id]; toast(x.name + " quitado de invitados comunes"); render(); })));})));
 }
@@ -3457,7 +3527,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261226093432";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261226133824";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("cedit") && !document.getElementById("gsetup") && !document.getElementById("sure") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open){ try { if (document.visibilityState !== "visible") sessionStorage.setItem("lph-bgreload", "1"); } catch {} location.reload(); } } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
@@ -3471,16 +3541,13 @@ document.addEventListener("pointerdown", ()=>{ if (seenOn) touchSeen(true); }, {
 document.addEventListener("visibilitychange", ()=>{ if (seenOn) touchSeen(); });
 setInterval(()=>{ if (seenOn) touchSeen(); }, 60000);
 let mustPw = false;
-sb.auth.onAuthStateChange((ev, session) => {
+if (INV_TOKEN) guestStart();                                                       // con el enlace de invitado no se mira ninguna cuenta
+else sb.auth.onAuthStateChange((ev, session) => {
   if (ev === "PASSWORD_RECOVERY"){ authMode = "newpass"; render(); return; }
   if (ev === "SIGNED_OUT"){ try { sessionStorage.removeItem("lph-admin"); } catch {} location.replace(location.pathname); return; }
   if (session && session.user?.user_metadata?.mustChangePw){ mustPw = true; authMode = "newpass"; render(); return; }   // contraseña provisional: hay que cambiarla
   if (session && (ev === "SIGNED_IN" || ev === "INITIAL_SESSION")) setTimeout(()=>{ if (authMode !== "newpass"){ start(session); const first = !seenOn; seenOn = true; seenAt = 0; touchSeen(first && !bgReload); } }, 0);
-  else if (ev === "INITIAL_SESSION" && !session){ let cred = null; try { cred = JSON.parse(localStorage.getItem(INV_KEY)); } catch {}
-    if (!cred?.t){ authMode = "login"; render(); return; }
-    setTimeout(async ()=>{ const r = await guestEnter(cred).catch(()=>"net"); if (r === "ok") return;   // invitado que ya había entrado
-      if (r === "bad"){ try { localStorage.removeItem(INV_KEY); } catch {} } else authMsg = "No se pudo entrar. Revisa la conexión.";
-      authMode = "login"; render(); }, 0); }
+  else if (ev === "INITIAL_SESSION" && !session){ authMode = "login"; render(); }
 });
 
 </script>
