@@ -817,16 +817,13 @@ function viewDias(dv){
           const byShift = list => !list.some(x=>x.shift) ? h("div",{class:"who-row"}, list.map(pill))        // ordenados: mañana, tarde y sin decidir
             : h("div",{class:"stack", style:"gap:4px"}, [["m","Mañana"],["t","Tarde"],[null,"Sin decidir"]].map(([k,l])=>{ const g = list.filter(x=>(x.shift || null) === k);
               return g.length ? h("div",{}, h("div",{style:"font-weight:700;font-size:14px;color:" + (k ? "var(--fg)" : "var(--warn)")}, l + " (" + g.length + ")"), h("div",{class:"who-row"}, g.map(pill))) : null; }));
-          if (!games.length) return byShift(ss);
-          const ORD = ["Primer","Segundo","Tercer","Cuarto","Quinto","Sexto","Séptimo","Octavo","Noveno","Décimo"], inG = new Set(), bySp = Object.fromEntries(ss.map(s=>[s.pid, s]));   // ya generados: agrupados por partido
+          if (!games.length) return canPlanTee(ck) ? h("div",{class:"stack", style:"gap:6px;margin-top:4px"}, planRows(d, ck, ss, all.length, canWrite && (me || isAdmin())), byShift(ss)) : byShift(ss);
+          const inG = new Set(), bySp = Object.fromEntries(ss.map(s=>[s.pid, s]));   // ya generados: agrupados por partido
           const gs = [...games].sort(byTee), rest = ss.filter(s=>!gs.some(g=>g.players.includes(s.pid)));
           return h("div",{class:"stack", style:"gap:6px;margin-top:4px"}, gs.map((g,i)=>h("div",{}, h("div",{class:"row", style:"gap:8px;align-items:center;flex-wrap:wrap"}, h("span",{style:"font-weight:700;font-size:15px"}, (ORD[i] || (i+1) + "º") + " partido"),
-                canWrite && (me || isAdmin()) ? (()=>{ const t = h("input",{type:"text", inputmode:"numeric", maxlength:"5", placeholder:"0930", value: g.teeTime || "", "aria-label":"Hora de salida del " + (ORD[i] || (i+1) + "º").toLowerCase() + " partido", style:"width:80px;padding:4px 8px;min-height:36px;font-size:17px;font-weight:700"});
-                  const gid = g.id || Object.keys(S.games).find(k=>S.games[k]===g);
-                  t.addEventListener("change", ()=>{ const dg = t.value.replace(/\D/g, ""), hh = dg.length > 2 ? dg.slice(0, dg.length - 2) : dg, mm = dg.length > 2 ? dg.slice(-2) : "00";   // 930, 0930, 9.30 o 9 → 09:30 / 09:00
-                    const v = dg ? String(Number(hh)).padStart(2, "0") + ":" + mm : null;
-                    if (v && (dg.length > 4 || Number(hh) > 23 || Number(mm) > 59)){ t.value = g.teeTime || ""; return toast("Escribe la hora con números, por ejemplo 0930"); }
-                    t.value = v || ""; write(async ()=>{ await db.doc("games/"+gid).update({teeTime: v}); await reorderByTee(d, gs.map(x=>x.id || Object.keys(S.games).find(k=>S.games[k]===x))); }, v ? "Salida a las " + v : "Hora de salida quitada"); }); return h("label",{style:"flex-direction:row;align-items:center;gap:6px;font-weight:400"}, h("span",{class:"note"}, "Salida"), t); })()
+                canWrite && (me || isAdmin()) ? teeInput(g.teeTime, i, v=>{ const gid = x=>x.id || Object.keys(S.games).find(k=>S.games[k]===x);
+                    write(async ()=>{ for (const x of gs) if (x !== g && x.teeTime && canPlanTee(ck)) await db.doc("games/"+gid(x)).update({teeTime: x.teeTime});   // las puestas antes de generar quedan ya guardadas en cada partido
+                      await db.doc("games/"+gid(g)).update({teeTime: v}); await reorderByTee(d, gs.map(gid)); }, v ? "Salida a las " + v : "Hora de salida quitada"); })
                 : g.teeTime ? h("span",{style:"font-weight:700;font-size:15px"}, "· salida " + g.teeTime) : null),
               h("div",{class:"who-row"}, g.players.map(pid=>bySp[pid] ? pill(bySp[pid]) : h("span",{class:"apl"}, S.guests[pid] ? pname(pid) : short(pid)))))),
             rest.length ? h("div",{}, h("div",{style:"font-weight:700;font-size:15px;color:var(--warn)"}, "Sin partido"), byShift(rest)) : null); })(),
@@ -854,6 +851,37 @@ function openNoteBox(date, courseId, after){                                    
         if (await write(()=>db.doc("notes/"+id).set({date, courseId: courseId || null, text, by: myPid() || "admin", at: Date.now()}), "Comentario guardado")){ close(); after && after(); } }}, "Guardar")));
   setTimeout(()=>ta.focus(), 50);
 }
+const ORD = ["Primer","Segundo","Tercer","Cuarto","Quinto","Sexto","Séptimo","Octavo","Noveno","Décimo"];
+function teeParse(t){                                                               // 930, 0930, 9.30 o 9 → 09:30 / 09:00; vacío → null; mal escrita → undefined
+  const dg = t.replace(/\D/g, ""), hh = dg.length > 2 ? dg.slice(0, dg.length - 2) : dg, mm = dg.length > 2 ? dg.slice(-2) : "00";
+  if (!dg) return t.trim() ? undefined : null;
+  return dg.length > 4 || Number(hh) > 23 || Number(mm) > 59 ? undefined : hh.padStart(2, "0") + ":" + mm; }
+const teeBox = (val, label) => h("input",{type:"text", inputmode:"numeric", maxlength:"5", placeholder:"0930", value: val || "", "aria-label":label, style:"width:80px;padding:4px 8px;min-height:36px;font-size:17px;font-weight:700"});
+function teeInput(val, i, onSave){                                                  // casilla «Salida» de un partido; onSave(nueva, anterior)
+  let cur = val || null; const t = teeBox(cur, "Hora de salida del " + (ORD[i] || (i+1) + "º").toLowerCase() + " partido");
+  t.addEventListener("change", ()=>{ const v = teeParse(t.value); if (v === undefined){ t.value = cur || ""; return toast("Escribe la hora con números, por ejemplo 0930"); }
+    t.value = v || ""; if (v === cur) return; const old = cur; cur = v; onSave(v, old); });
+  return h("label",{style:"flex-direction:row;align-items:center;gap:6px;font-weight:400"}, h("span",{class:"note"}, "Salida"), t); }
+// ---------- Hora de salida antes de generar los partidos (Valderrama): days/<día>_<campo>.teeTimes, de la más temprana a la más tardía ----------
+const canPlanTee = cid => cid === "valderrama";
+const planTees = (d, ck) => canPlanTee(ck) ? S.days[poolKey(d, ck)]?.teeTimes || [] : [];
+function planCount(ss, dn){                                                         // partidos que saldrán con estos apuntados, por turnos (como gen_matches en la base de datos)
+  const two = ss.some(s=>s.shift === "m") && ss.some(s=>s.shift === "t"), ns = two ? ["m","t"].map(k=>ss.filter(s=>(s.shift || "m") === k).length) : [ss.length];
+  return ns.reduce((a, n)=>a + (splitSizes(n === 5 ? 4 : n, dn)?.length || 1), 0); }
+function setPlanTee(d, ck, v, old){                                                 // cambia una hora por otra (null: sin hora), sobre lo guardado de verdad
+  const run = teeQueue.then(async ()=>{ const id = poolKey(d, ck), {data, error} = await sb.from("docs").select("data").eq("col", "days").eq("id", id).maybeSingle(); if (error) throw new Error(error.message);
+    const l = [...(data?.data?.teeTimes || [])], k = old ? l.indexOf(old) : -1; if (k >= 0) l.splice(k, 1); if (v) l.push(v);
+    const doc = {date:d, courseId:ck, teeTimes:l.sort(), by: myPid() || "admin", at: Date.now()}; await db.doc("days/"+id).set(doc); S.days[id] = doc; });
+  teeQueue = run.catch(()=>{}); return run; }
+function planRows(d, ck, ss, dn, can){                                              // un renglón por partido previsto, con el mismo formato que los generados
+  const tt = planTees(d, ck); return [...Array(planCount(ss, dn))].map((_, i)=>!can && !tt[i] ? null : h("div",{class:"row", style:"gap:8px;align-items:center;flex-wrap:wrap"}, h("span",{style:"font-weight:700;font-size:15px"}, (ORD[i] || (i+1) + "º") + " partido"),
+    can ? teeInput(tt[i], i, (v, old)=>write(()=>setPlanTee(d, ck, v, old), v ? "Salida a las " + v : "Hora de salida quitada")) : h("span",{style:"font-weight:700;font-size:15px"}, "· salida " + tt[i]))); }
+let rawGames = {};                                                                  // partidos tal como están guardados
+function withPlanTees(games){                                                       // los recién generados toman las horas previstas, por orden; null = hora quitada a mano, no se repone
+  const by = {}, out = {...games};
+  for (const [id,g] of Object.entries(games)) if (!isLive(g) && planTees(g.date, g.courseId).length) (by[poolKey(g.date, g.courseId)] ||= []).push(id);
+  for (const ids of Object.values(by)) ids.sort((a,b)=>(games[a].order||0) - (games[b].order||0)).forEach((id, i)=>{ const g = games[id], v = planTees(g.date, g.courseId)[i]; if (g.teeTime === undefined && v) out[id] = {...g, teeTime:v}; });
+  return out; }
 const byTee = (a, b) => (a.teeTime ? 0 : 1) - (b.teeTime ? 0 : 1) || (a.teeTime && b.teeTime ? a.teeTime.localeCompare(b.teeTime) : 0) || (a.order||0) - (b.order||0);   // por hora de salida; sin hora, detrás y en su orden
 let teeQueue = Promise.resolve();                                                  // de una en una: al poner varias horas seguidas, cada reordenado ve las anteriores
 function reorderByTee(date, ids){ const run = teeQueue.then(()=>doReorder(date, ids)); teeQueue = run.catch(()=>{}); return run; }
@@ -903,7 +931,7 @@ const undoable = games => games.filter(g=>g.status === "playing" && !games.some(
 const canUndoGen = gs => gs.length > 0 && (isAdmin() || gs.some(g=>g.createdBy === myPid() || g.players.includes(myPid())));   // quien los generó, quien juega o el administrador
 function undoGen(d, ck, gs){
   const ids = gs.map(g=>g.id), one = ids.length === 1;
-  askSure("¿Deshacer " + (one ? "el partido generado" : "los " + ids.length + " partidos generados") + " del " + fmtDay(d) + (ck ? " en " + S.courses[ck].name : "") + "? Los apuntados, el campo y la pool se quedan. Se borran las horas de salida y las apuestas.", ()=>write(async ()=>{
+  askSure("¿Deshacer " + (one ? "el partido generado" : "los " + ids.length + " partidos generados") + " del " + fmtDay(d) + (ck ? " en " + S.courses[ck].name : "") + "? Los apuntados, el campo y la pool se quedan. " + (planTees(d, ck).length ? "Las horas de salida vuelven a las que había antes de generarlos y se borran las apuestas." : "Se borran las horas de salida y las apuestas."), ()=>write(async ()=>{
     const {data, error} = await sb.from("docs").select("id,data").eq("col", "games").in("id", ids); if (error) throw new Error(error.message);   // lo guardado de verdad: puede que alguien haya empezado mientras tanto
     if (data.some(x=>x.data.status !== "playing" || started(x.data))) return toast("No se puede deshacer: ya hay un partido empezado");
     for (const id of ids){ await db.doc("games/"+id).delete(); delete S.games[id]; }
@@ -1032,6 +1060,7 @@ function openSetup(g){
       const now = data?.data, stale = !now ? "El partido ya no existe" : now.players.join() !== ps.join() ? "Han cambiado los jugadores. Vuelve a abrir el partido" : started(now) ? "El partido ya ha empezado" : first && !now.setup ? "Otro jugador ya ha preparado el partido" : null;
       if (stale){ if (now) S.games[g.id] = now; else delete S.games[g.id]; toast(stale); return; }
       const from = now.courseId || "", patch = {courseId:st.cid, setup:false, tee: st.same ? st.tee : null, teeBy: Object.fromEntries(ps.map(p=>[p, st.same ? null : st.by[p]])), hcpMode:mode, hcp, hcpEdited:Object.fromEntries(ps.map(p=>[p, null])), setupBy: myPid() || "admin"};
+      if (from === st.cid && now.teeTime === undefined && g.teeTime) patch.teeTime = g.teeTime;   // hora puesta antes de generar el partido
       if (from !== st.cid){ for (const p of ps) if (S.signups[g.date+"_"+p]) await db.doc("signups/"+g.date+"_"+p).update({courseId:st.cid});   // el campo pasa a los apuntados y, si estaba puesta, la tarifa de la pool
         const op = S.pools?.[poolKey(g.date, from)]; if (op?.fee && !S.pools?.[poolKey(g.date, st.cid)]?.fee) await db.doc("pools/"+poolKey(g.date, st.cid)).set({...op, courseId:st.cid, at:Date.now()}); }
       await db.doc("games/"+g.id).update(patch); S.games[g.id] = deepMerge(structuredClone(now), patch); openGame = g.id;
@@ -1109,9 +1138,19 @@ function openSignupWizard(pid0){
   let booking = false;
   const save = () => { const noBook = !bookDay(date, courseId);
     const go = () => guest ? saveGuest() : save2();                                // invitados también pueden coger hora (no cuenta para el ranking Hora)
+    if (canPlanTee(courseId)) return stepTeeTime(go);
     if (noBook) return go();
     show(head(guest ? "¿Va " + guest.name + " al club a coger hora?" : pid===me ? "¿Vas a ir al club a coger hora?" : "¿Va " + short(pid) + " al club a coger hora?", stepCourse),
       h("div",{class:"row"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:()=>{ booking = false; go(); }}, "No"), h("button",{class:"btn", type:"button", style:"flex:1", onclick:()=>{ booking = true; go(); }}, "Sí"))); };
+  const stepTeeTime = go => {                                                       // Valderrama: hora de salida, si falta alguna por poner
+    const ss = dayPids(date).filter(s=>signCk(s) === courseId), tt = planTees(date, courseId);
+    if (Object.values(S.games).some(g=>g.date === date && g.courseId === courseId && !isLive(g)) || tt.length >= planCount([...ss, {shift}], dayPids(date).length + 1)) return go();
+    const t = teeBox("", "Hora de salida");
+    show(head("¿A qué hora es la salida?", stepCourse), h("p",{class:"note", style:"margin:0 0 10px"}, fmtDay(date) + " · " + S.courses[courseId].name + (tt.length ? ". Ya puestas: " + tt.join(", ") + "." : "")),
+      h("label",{style:"flex-direction:row;align-items:center;gap:6px;margin-bottom:12px"}, "Salida", t),
+      h("div",{class:"row"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:()=>go()}, "No lo sé"),
+        h("button",{class:"btn", type:"button", style:"flex:1", onclick:async ()=>{ const v = teeParse(t.value); if (!v) return toast("Escribe la hora con números, por ejemplo 0930");
+          await go(); if (!wrap.isConnected && !planTees(date, courseId).includes(v)) write(()=>setPlanTee(date, courseId, v, null), "Apuntado · salida a las " + v); }}, "Guardar"))); };
   const askNote = () => show(head("¿Quieres poner algún comentario?"), h("p",{class:"note", style:"margin:0 0 10px"}, fmtDay(date) + (courseId && S.courses[courseId] ? " · " + S.courses[courseId].name : "")),
     h("div",{class:"row"}, h("button",{class:"btn", type:"button", style:"flex:1", onclick:close}, "No"), h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:()=>{ close(); openNoteBox(date, courseId); }}, "Sí")));
   const save2 = async () => {
@@ -3401,11 +3440,11 @@ async function start(session){
   const sub = (name, fn) => db.collection(name).onSnapshot(s=>{ fn(s); loaded.add(name); if (!NEED.some(n=>!loaded.has(n))) clearTimeout(timer); scheduleRender(); }, ()=>{ loaded.add(name); scheduleRender(); });
   sub("players", s=>S.players = toMap(s));
   sub("courses", s=>S.courses = toMap(s));
-  sub("games", s=>S.games = toMap(s));
+  sub("games", s=>{ rawGames = toMap(s); S.games = withPlanTees(rawGames); });
   sub("signups", s=>S.signups = toMap(s));
   sub("links", s=>S.links = toMap(s));
   sub("seasons", s=>S.seasons = toMap(s));
-  sub("days", s=>S.days = toMap(s));
+  sub("days", s=>{ S.days = toMap(s); S.games = withPlanTees(rawGames); });
   sub("notes", s=>S.notes = toMap(s));
   sub("pools", s=>S.pools = toMap(s));
   sub("sidebets", s=>S.sidebets = toMap(s));
@@ -3418,7 +3457,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261226071042";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261226093432";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("cedit") && !document.getElementById("gsetup") && !document.getElementById("sure") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open){ try { if (document.visibilityState !== "visible") sessionStorage.setItem("lph-bgreload", "1"); } catch {} location.reload(); } } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
