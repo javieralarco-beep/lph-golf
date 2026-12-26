@@ -2453,14 +2453,14 @@ function dayPdf(d, rows, diff){                                                 
   savePdf(pdfBytes(pages, W, H), "clasificacion-LPH-" + d + ".pdf");
   toast("PDF de la clasificación generado");
 }
-async function waResults(id){                                                        // al terminar un partido con invitados comunes: el servidor les manda por WhatsApp el PDF de la tarjeta (supabase/functions/wa-invitados)
+async function waResults(id){                                                        // al terminar un partido con invitados comunes: el servidor les manda por WhatsApp el mismo PDF que «Generar PDF» (supabase/functions/wa-invitados)
   const g = S.games[id]; if (!sb || !g || !g.players.some(p=>{ const k = S.commons[S.guests[p]?.cg]; return k && !k.noResults; }) || !courseReady(courseOf(g))) return;
   try { let b = ""; for (const x of gamePdf({id, ...g}, true)) b += String.fromCharCode(x);
     const {data, error} = await sb.functions.invoke("wa-invitados", {body:{game:id, pdf:btoa(b)}});
     if (data?.sent) toast(data.sent === 1 ? "Resultados enviados al invitado por WhatsApp" : "Resultados enviados a los invitados por WhatsApp");
     else if (error || data?.failed) toast("No se han podido mandar los resultados al invitado por WhatsApp"); } catch { toast("No se han podido mandar los resultados al invitado por WhatsApp"); }
 }
-function gamePdf(g, cardOnly){                                                               // PDF del partido: tarjeta (ida y vuelta), minipool, resumen de match play, cuentas y gráfico; números muy grandes
+function gamePdf(g, toGuest){                                                                // PDF del partido: tarjeta (ida y vuelta), minipool, resumen de match play, cuentas y gráfico; números muy grandes
   const c = courseOf(g), calc = gameCalc(g, c), W = 842, H = 595, M = 24;
   const enc = t => String(t).normalize("NFC").replace(/−/g, "-").replace(/€/g, "\x80").replace(/–/g, "\x96").replace(/[^\x20-\xff]/g, "?").replace(/[\\()]/g, m=>"\\" + m);
   const CW = {" ":.278, ",":.278, ".":.278, "-":.333, "+":.584, "€":.556, "(":.333, ")":.333, "–":.556, "i":.278, "l":.278, "j":.278, "t":.333, "f":.333, "r":.389, "I":.278, "m":.889, "w":.778, "M":.833, "W":.944};
@@ -2491,7 +2491,7 @@ function gamePdf(g, cardOnly){                                                  
       const fin = stbFin(g, p), md = i => medalOf(g, p, c, i) || 0, pts = i => calc.holes[p][i] || 0;
       const sumM = ([a,b]) => { let t = 0, any = false; for (let i = a; i < b; i++) if (g.scores?.[p]?.[i+1] != null){ t += md(i); any = true; } return any ? t : ""; };
       const sumP = ([a,b]) => { let t = 0; for (let i = a; i < b; i++) t += pts(i); return t; };
-      ops += T(M, y, cardOnly ? short(p).replace(invTag(p), "") : short(p), {s:24}) + T(M, y - 26, "hcp " + fmtH(g.hcp?.[p]) + (retOf(g, p) ? " · ret." : ""), {s:16, c:GREY});
+      ops += T(M, y, toGuest ? short(p).replace(invTag(p), "") : short(p), {s:24}) + T(M, y - 26, "hcp " + fmtH(g.hcp?.[p]) + (retOf(g, p) ? " · ret." : ""), {s:16, c:GREY});
       if (fin != null) ops += T(cx(0), y, "Solo Stableford final: " + fin + " pts", {s:24});
       else cols.forEach((col, k) => {
         if (col.sum){ ops += TC(cx(k), cw, y, sumM(col.sum), {s:36}) + TC(cx(k), cw, y - 28, sumP(col.sum), {s:22, c:GREEN}); return; }
@@ -2503,7 +2503,6 @@ function gamePdf(g, cardOnly){                                                  
   const note = () => { ops += T(M, y + 14, "Arriba los golpes (en rojo, bajo par) y debajo, en verde, los puntos Stableford. x = bola levantada: doble bogey sin golpe en el hoyo, triple con golpe.", {s:11, b:0, c:GREY}); };
   newPage(); section("Tarjeta · Ida"); block([...ida, {sum:[0,9], lab:"Ida"}]); note();
   newPage(); section("Tarjeta · Vuelta"); block([...vta, {sum:[9,18], lab:"Vta"}, {sum:[0,18], lab:"Tot"}]); note();
-  if (cardOnly) return pdfBytes([...pages, ops], W, H);                             // solo la tarjeta, sin apuestas: lo que se manda al invitado
   newPage();
   // ---- Minipool
   const mp = g.players.length === 4 ? minipoolMoney(g, calc) : null;
@@ -2551,13 +2550,14 @@ function gamePdf(g, cardOnly){                                                  
     const X = k => x0 + (x1 - x0) * k / N, Y = v => yb + (yt - yb) * (v - lo) / (hi - lo);
     for (let v = lo; v <= hi + 1e-9; v += step){ ops += L(x0, Y(v), x1, Y(v), v === 0 ? "0.3" : "0.85", v === 0 ? 1.4 : 0.6) + TR(x0 - 8, Y(v) - 6, eur(Math.round(v*100)/100).replace("+",""), {s:18}); }
     for (let k = 0; k <= N; k++){ const lb = k ? ser.hn(k) : "S"; ops += TC(X(k) - 14, 28, yb - 22, lb, {s:lb > 9 ? 15 : 18}); }
-    const COL = ["0.145 0.49 0.878", "0.957 0.447 0.188", "0 0.722 0.58", "0.608 0.318 0.878"], me = myPid();
+    const COL = ["0.145 0.49 0.878", "0.957 0.447 0.188", "0 0.722 0.58", "0.608 0.318 0.878"], me = toGuest ? null : myPid();
     const order = g.players.map((p,i)=>({p,i})).sort((a,b)=>(a.p===me?1:0)-(b.p===me?1:0));
     for (const {p, i} of order){ const pts = ser.val[p]; if (!pts.length) continue;
       ops += COL[i % 4] + " RG " + (p === me ? 5 : 2.6) + " w 1 J 1 j " + pts.map((q,k)=>X(q.d).toFixed(1) + " " + Y(q.v).toFixed(1) + (k ? " l" : " m")).join(" ") + " S\n"; }
     g.players.forEach((p, i) => { const ly = yt - 14 - i * 70, lst = ser.val[p][ser.val[p].length - 1]?.v || 0;
       ops += COL[i % 4] + " RG " + (p === me ? 5 : 3) + " w " + (x1 + 14) + " " + (ly + 7) + " m " + (x1 + 38) + " " + (ly + 7) + " l S\n" + T(x1 + 44, ly, short(p) + (p === me ? " (tú)" : ""), {s:22}) + T(x1 + 44, ly - 28, eur(lst), {s:26, c: col$(lst)}); }); }
   pages.push(ops);
+  if (toGuest) return pdfBytes(pages, W, H);                                         // el mismo PDF, para mandárselo al invitado: sin guardarlo aquí ni marcar a nadie como «tú»
   savePdf(pdfBytes(pages, W, H), "partido-LPH-" + g.date + (g.order ? "-" + g.order : "") + ".pdf");
   toast("PDF del partido generado");
 }
@@ -3443,7 +3443,7 @@ function waToggle(id, k, label){                                                
 function commonsCard(){
   if (!comState.loading && Date.now() - comState.at > 60000) commonsLoad();
   const ids = Object.keys(S.commons).sort((a,b)=>S.commons[a].name.localeCompare(S.commons[b].name, "es"));
-  return card("Invitados comunes", (ids.length === 1 ? "1 invitado" : ids.length + " invitados") + ". Salen en «Invitados comunes» al apuntar o elegir jugadores. El día que juegan reciben por WhatsApp a las 8:30 el enlace de su partido y, al terminarlo, el PDF de la tarjeta. Toca «Enlace» o «Resultados» para dejar de mandárselo.",
+  return card("Invitados comunes", (ids.length === 1 ? "1 invitado" : ids.length + " invitados") + ". Salen en «Invitados comunes» al apuntar o elegir jugadores. El día que juegan reciben por WhatsApp a las 8:30 el enlace de su partido y, al terminarlo, el PDF del partido, con las cuentas de las apuestas. Toca «Enlace» o «Resultados» para dejar de mandárselo.",
     h("button",{class:"btn", type:"button", disabled:!comState.tel, onclick:()=>openCommonEdit()}, "Añadir invitado común"),
     comState.err ? h("p",{class:"note"}, "No se pudieron cargar los teléfonos. Recarga la página.") : null,
     h("div",{class:"stack", style:"gap:10px;margin-top:12px"}, ids.map(id=>{ const x = S.commons[id], tl = comState.tel?.[id], has = x.hcp != null && x.hcp !== "";

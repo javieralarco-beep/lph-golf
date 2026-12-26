@@ -1,4 +1,4 @@
--- LPH Golf: WhatsApp a los invitados comunes. A las 8:30 del día en que juegan, el enlace de su partido; al terminarlo, el PDF de la tarjeta.
+-- LPH Golf: WhatsApp a los invitados comunes. A las 8:30 del día en que juegan, el enlace de su partido; al terminarlo, el PDF del partido (el mismo que «Generar PDF»).
 -- Requiere enlace-invitados.sql y la función supabase/functions/wa-invitados. Todo pasa por funciones que solo puede usar el servidor (service_role).
 -- Sin las claves de WhatsApp en la función, no se envía nada.
 
