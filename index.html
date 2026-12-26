@@ -2119,12 +2119,12 @@ function scorecard(g){
     const missing = []; for (let i = 0; i < 18; i++) if (g.players.some(p=>needHole(g, p, i))) missing.push(i+1);
     if (g.status === "playing" && missing.length) act.append(h("button",{class:"btn", type:"button", disabled:true}, "Terminar partido"),
       h("p",{class:"note", style:"flex-basis:100%"}, "Solo se puede terminar con los 18 hoyos completos. Faltan: " + missing.join(", ") + ". Si alguien se va, pulsa «Retirar a un jugador». Si no vais a acabar ninguno, eliminad el partido."));
-    if (g.status === "playing" && !missing.length) act.append(h("button",{class:"btn", type:"button", onclick:()=> write(()=>db.doc("games/"+g.id).update({status:"validated", finishedBy: me || "admin", finishedAt:Date.now(), validatedBy: me || "admin", validatedAt:Date.now()}), "Partido terminado")}, "Terminar partido"));
+    if (g.status === "playing" && !missing.length) act.append(h("button",{class:"btn", type:"button", onclick: async ()=>{ if (await write(()=>db.doc("games/"+g.id).update({status:"validated", finishedBy: me || "admin", finishedAt:Date.now(), validatedBy: me || "admin", validatedAt:Date.now()}), "Partido terminado")) waResults(g.id); }}, "Terminar partido"));
     if (g.status === "finished"){
       const peña = g.players.filter(p=>S.players[p]);
       const soloInv = peña.length === 1 && peña[0] === me;                            // único jugador del grupo, el resto invitados
       const canVal = (me && me !== g.finishedBy) || (isAdmin() && (me !== g.finishedBy || g.reopenedBy)) || soloInv;   // tras una disputa el administrador puede cerrarla él mismo
-      const doVal = () => write(()=>db.doc("games/"+g.id).update({status:"validated", validatedBy: me || "admin", validatedAt:Date.now()}), "Partido validado");
+      const doVal = async () => { if (await write(()=>db.doc("games/"+g.id).update({status:"validated", validatedBy: me || "admin", validatedAt:Date.now()}), "Partido validado")) waResults(g.id); };
       const vb = h("button",{class:"btn", type:"button", onclick:()=>{
         if (!soloInv) return doVal();
         const ask = h("div",{class:"stack", role:"alert", style:"flex-basis:100%;gap:8px;padding:10px 12px;border-radius:10px;background:var(--soft);border:1px solid var(--line)"},
@@ -2453,7 +2453,14 @@ function dayPdf(d, rows, diff){                                                 
   savePdf(pdfBytes(pages, W, H), "clasificacion-LPH-" + d + ".pdf");
   toast("PDF de la clasificación generado");
 }
-function gamePdf(g){                                                               // PDF del partido: tarjeta (ida y vuelta), minipool, resumen de match play, cuentas y gráfico; números muy grandes
+async function waResults(id){                                                        // al terminar un partido con invitados comunes: el servidor les manda por WhatsApp el PDF de la tarjeta (supabase/functions/wa-invitados)
+  const g = S.games[id]; if (!sb || !g || !g.players.some(p=>{ const k = S.commons[S.guests[p]?.cg]; return k && !k.noResults; }) || !courseReady(courseOf(g))) return;
+  try { let b = ""; for (const x of gamePdf({id, ...g}, true)) b += String.fromCharCode(x);
+    const {data, error} = await sb.functions.invoke("wa-invitados", {body:{game:id, pdf:btoa(b)}});
+    if (data?.sent) toast(data.sent === 1 ? "Resultados enviados al invitado por WhatsApp" : "Resultados enviados a los invitados por WhatsApp");
+    else if (error || data?.failed) toast("No se han podido mandar los resultados al invitado por WhatsApp"); } catch { toast("No se han podido mandar los resultados al invitado por WhatsApp"); }
+}
+function gamePdf(g, cardOnly){                                                               // PDF del partido: tarjeta (ida y vuelta), minipool, resumen de match play, cuentas y gráfico; números muy grandes
   const c = courseOf(g), calc = gameCalc(g, c), W = 842, H = 595, M = 24;
   const enc = t => String(t).normalize("NFC").replace(/−/g, "-").replace(/€/g, "\x80").replace(/–/g, "\x96").replace(/[^\x20-\xff]/g, "?").replace(/[\\()]/g, m=>"\\" + m);
   const CW = {" ":.278, ",":.278, ".":.278, "-":.333, "+":.584, "€":.556, "(":.333, ")":.333, "–":.556, "i":.278, "l":.278, "j":.278, "t":.333, "f":.333, "r":.389, "I":.278, "m":.889, "w":.778, "M":.833, "W":.944};
@@ -2484,7 +2491,7 @@ function gamePdf(g){                                                            
       const fin = stbFin(g, p), md = i => medalOf(g, p, c, i) || 0, pts = i => calc.holes[p][i] || 0;
       const sumM = ([a,b]) => { let t = 0, any = false; for (let i = a; i < b; i++) if (g.scores?.[p]?.[i+1] != null){ t += md(i); any = true; } return any ? t : ""; };
       const sumP = ([a,b]) => { let t = 0; for (let i = a; i < b; i++) t += pts(i); return t; };
-      ops += T(M, y, short(p), {s:24}) + T(M, y - 26, "hcp " + fmtH(g.hcp?.[p]) + (retOf(g, p) ? " · ret." : ""), {s:16, c:GREY});
+      ops += T(M, y, cardOnly ? short(p).replace(invTag(p), "") : short(p), {s:24}) + T(M, y - 26, "hcp " + fmtH(g.hcp?.[p]) + (retOf(g, p) ? " · ret." : ""), {s:16, c:GREY});
       if (fin != null) ops += T(cx(0), y, "Solo Stableford final: " + fin + " pts", {s:24});
       else cols.forEach((col, k) => {
         if (col.sum){ ops += TC(cx(k), cw, y, sumM(col.sum), {s:36}) + TC(cx(k), cw, y - 28, sumP(col.sum), {s:22, c:GREEN}); return; }
@@ -2496,6 +2503,7 @@ function gamePdf(g){                                                            
   const note = () => { ops += T(M, y + 14, "Arriba los golpes (en rojo, bajo par) y debajo, en verde, los puntos Stableford. x = bola levantada: doble bogey sin golpe en el hoyo, triple con golpe.", {s:11, b:0, c:GREY}); };
   newPage(); section("Tarjeta · Ida"); block([...ida, {sum:[0,9], lab:"Ida"}]); note();
   newPage(); section("Tarjeta · Vuelta"); block([...vta, {sum:[9,18], lab:"Vta"}, {sum:[0,18], lab:"Tot"}]); note();
+  if (cardOnly) return pdfBytes([...pages, ops], W, H);                             // solo la tarjeta, sin apuestas: lo que se manda al invitado
   newPage();
   // ---- Minipool
   const mp = g.players.length === 4 ? minipoolMoney(g, calc) : null;
@@ -3427,16 +3435,23 @@ function openCommonEdit(id){                                                    
       h("label",{for:"ce-hcp"}, "Handicap (si lo dejas vacío, se pregunta al apuntarlo)", hc), h("label",{for:"ce-lic"}, "Licencia (opcional)", li),
       h("div",{class:"row"}, h("button",{class:"btn ghost", type:"button", style:"flex:1", onclick:close}, "Cancelar"), go)));
 }
+function waToggle(id, k, label){                                                    // qué se le manda solo por WhatsApp; de entrada, todo
+  const x = S.commons[id], on = !x[k], what = k === "noLink" ? "el enlace del partido" : "los resultados";
+  return h("button",{class:"btn small" + (on ? "" : " ghost"), type:"button", "aria-pressed":String(on), title:(on ? "Recibe " : "No recibe ") + what, onclick:()=>
+    write(()=>db.doc("commons/"+id).update({[k]:on}), x.name + ": " + (on ? "ya no recibirá " : "recibirá ") + what)}, label + (on ? ": sí" : ": no"));
+}
 function commonsCard(){
   if (!comState.loading && Date.now() - comState.at > 60000) commonsLoad();
   const ids = Object.keys(S.commons).sort((a,b)=>S.commons[a].name.localeCompare(S.commons[b].name, "es"));
-  return card("Invitados comunes", (ids.length === 1 ? "1 invitado" : ids.length + " invitados") + ". Salen en «Invitados comunes» al apuntar o elegir jugadores. Cuando estén apuntados, mándales su enlace desde Partidos.",
+  return card("Invitados comunes", (ids.length === 1 ? "1 invitado" : ids.length + " invitados") + ". Salen en «Invitados comunes» al apuntar o elegir jugadores. El día que juegan reciben por WhatsApp a las 8:30 el enlace de su partido y, al terminarlo, el PDF de la tarjeta. Toca «Enlace» o «Resultados» para dejar de mandárselo.",
     h("button",{class:"btn", type:"button", disabled:!comState.tel, onclick:()=>openCommonEdit()}, "Añadir invitado común"),
     comState.err ? h("p",{class:"note"}, "No se pudieron cargar los teléfonos. Recarga la página.") : null,
     h("div",{class:"stack", style:"gap:10px;margin-top:12px"}, ids.map(id=>{ const x = S.commons[id], tl = comState.tel?.[id], has = x.hcp != null && x.hcp !== "";
       return h("div",{class:"stack", style:"gap:6px;padding-bottom:10px;border-bottom:1px solid var(--line)"},
         h("div",{class:"spread"}, h("span",{style:"font-weight:600;min-width:0;overflow-wrap:anywhere"}, x.name), h("span",{class:"chip"}, has ? "hcp " + fmtH(Number(x.hcp)) : "sin hcp")),
         h("div",{class:"note", style:"margin:0"}, [x.short, tl ? "+" + tl.pre + " " + tl.phone : null, x.license].filter(Boolean).join(" · ")),
+        h("div",{class:"row"}, waToggle(id, "noLink", "Enlace"), waToggle(id, "noResults", "Resultados")),
+        x.optOut && (x.noLink || x.noResults) ? h("p",{class:"note", style:"margin:0"}, "Contestó «no más» el " + fmtDate(ymd(new Date(x.optOut))) + ".") : null,
         h("div",{class:"row"}, h("button",{class:"btn ghost small", type:"button", disabled:!comState.tel, onclick:()=>openCommonEdit(id)}, "Cambiar"),
           confirmBtn("Quitar", "ghost small", async ()=>{ const {error} = await sb.rpc("admin_common_delete", {p_id:id}); if (error) return toast(commonErr(error)); delete S.commons[id]; toast(x.name + " quitado de invitados comunes"); render(); })));})));
 }
