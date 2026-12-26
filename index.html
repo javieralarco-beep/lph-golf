@@ -131,6 +131,7 @@ table.sc .hb[aria-current="true"]{background:var(--accent);color:var(--on-accent
 .kp-wrap{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;justify-content:center;z-index:50;padding:12px;padding-bottom:calc(12px + env(safe-area-inset-bottom,0px))}
 .pc-wrap{align-items:center}.pc-box{max-width:560px;max-height:90vh;overflow:auto}
 .kp-box{background:var(--card);color:var(--fg);border-radius:18px;padding:14px;width:100%;max-width:380px}
+.kp-box:not(.pc-box){max-height:calc(100% - 28px);overflow:hidden auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
 .kp-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
 .kp-who{min-width:0}
 .kp-t{font-weight:700;font-size:34px;line-height:1.1;overflow-wrap:break-word}
