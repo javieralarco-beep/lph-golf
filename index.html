@@ -656,12 +656,12 @@ function stbAvgRank(dv, season){                                                
 }
 function seasonRank(dv, season){
   const games = dv.val.filter(g => g.seasonId === season && courseOf(g)?.ranking);
-  // Stableford: solo puntúan los ganadores del día: (jugadores − ganadores) ÷ ganadores
-  const byDay = {}; for (const g of games) (byDay[g.date] ||= []).push(g);
+  // Stableford: solo puntúan los ganadores del día en cada campo: (jugadores − ganadores) ÷ ganadores
+  const byDay = {}; for (const g of games) (byDay[g.date + "|" + g.courseId] ||= []).push(g);   // cada campo, por separado: Arriba y Abajo el mismo día son dos pools
   const stb = {}; const add = (p,k,v)=>{ (stb[p] ||= {pts:0, days:0, wins:0, sum:0})[k] += v; };
   for (const gs of Object.values(byDay)){
     const res = gs.flatMap(g => g.players.filter(p=>S.players[p] && !retOf(g, p)).map(p => [p, dv.calc[g.id].stb[p].pts]));   // los invitados no entran
-    if (gs.reduce((n,g)=>n + g.players.length, 0) < 6 || !res.length) continue;     // solo días con al menos 6 jugadores (los invitados cuentan)
+    if (gs.reduce((n,g)=>n + g.players.length, 0) < 6 || !res.length) continue;     // solo con al menos 6 jugadores en el mismo campo (los invitados cuentan)
     const max = Math.max(...res.map(r=>r[1])), W = res.filter(r=>r[1]===max).length, N = res.length;
     for (const [p,v] of res){ add(p,"days",1); add(p,"sum",v); if (v===max){ add(p,"wins",1); add(p,"pts",(N-W)/W); } }
   }
@@ -2333,15 +2333,20 @@ function matchLine(a, b, m, ctl){
     h("div",{class:"st big", title:"Principal y presses, vistos desde " + a}, m.played ? m.bets.map((bt,k)=>h("span",{class: bt.diff>0?"pos-up":bt.diff<0?"pos-dn":"", style:k?"margin-left:8px":null}, String(bt.diff))) : "–"));
 }
 
-function dayRankCard(today, me){                                                    // clasificación del día en vivo (también la ven los invitados comunes que juegan hoy)
-  const gs = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g=>g.date===today && !isLive(g));   // las de directo no salen
-  const rows = gs.flatMap(g=>{ const c = gameCalc(g, courseOf(g)); return g.players.filter(p=>S.players[p]).map(p=>({p, g, pts:c.stb[p].pts, holes:c.stb[p].holes})); })
+function dayRankCards(today, me){                                                   // clasificación del día en vivo, una por campo (también la ven los invitados comunes que juegan hoy)
+  const gs = Object.entries(S.games).map(([id,g])=>({id,...g})).filter(g=>g.date===today && !isLive(g)), by = {};   // las de directo no salen; los invitados sí
+  for (const g of gs) (by[courseOf(g)?.name || g.courseId || ""] ||= []).push(g);
+  const names = Object.keys(by).sort((a,b)=>a.localeCompare(b,"es"));
+  return names.length > 1 ? names.map((n,i)=>dayRankCard(today, me, by[n], n || "Campo sin elegir", i > 0)) : [dayRankCard(today, me, gs)];
+}
+function dayRankCard(today, me, gs, cname, brief){                                  // cname: solo si ese día se juega en varios campos; brief: la explicación ya sale en la primera
+  const rows = gs.flatMap(g=>{ const c = gameCalc(g, courseOf(g)); return g.players.filter(p=>S.players[p] || S.guests[p]).map(p=>({p, g, pts:c.stb[p].pts, holes:c.stb[p].holes})); })
     .map(r=>({...r, rel: 2*r.holes - r.pts}))                                // contra el campo: negativo = mejor que su handicap
     .sort((a,b)=> (b.holes?1:0)-(a.holes?1:0) || (retOf(a.g,a.p)?1:0)-(retOf(b.g,b.p)?1:0) || a.rel-b.rel || b.pts-a.pts || (a.g.hcp[a.p]-b.g.hcp[b.p]) || (rnd(a.p)-rnd(b.p)));
   const diff = r => { if (!r.holes) return "sin empezar"; const d = r.rel; return d === 0 ? "0" : (d > 0 ? "+" + d : "−" + Math.abs(d)); };
   let pos = 0, prev = null;
-  return card("Clasificación del día", fmtDay(today) + ". Ordenado por cómo va cada uno contra el campo, entre paréntesis: negativo si va mejor que su handicap (más de 2 puntos por hoyo) y positivo si va peor. También salen los puntos Stableford y los hoyos jugados (F: los 18). Si el partido no sale por el 1, entre paréntesis va el último hoyo jugado.",
-    rows.length && !inv.data ? h("button",{class:"btn", type:"button", style:"margin-bottom:10px", onclick:()=>dayPdf(today, rows, diff)}, "Generar PDF") : null,
+  return card("Clasificación del día" + (cname ? " · " + cname : ""), fmtDay(today) + (brief ? "." : ". Ordenado por cómo va cada uno contra el campo, entre paréntesis: negativo si va mejor que su handicap (más de 2 puntos por hoyo) y positivo si va peor. También salen los puntos Stableford y los hoyos jugados (F: los 18). Si el partido no sale por el 1, entre paréntesis va el último hoyo jugado."),
+    rows.length && !inv.data ? h("button",{class:"btn", type:"button", style:"margin-bottom:10px", onclick:()=>dayPdf(today, rows, diff, cname)}, "Generar PDF") : null,
     rows.length ? h("div",{class:"tbl"}, h("table",{class:"dia"}, h("thead",{}, h("tr",{}, h("th",{},"#"), h("th",{class:"name"},"Jugador"), h("th",{},"Puntos"), h("th",{},"Hoyos"))),
       h("tbody",{}, rows.map((r,i)=>{ if (r.rel !== prev){ pos = i+1; prev = r.rel; }
         return h("tr",{class:(pos===1?"top ":"")+(r.p===me?"me":"")}, h("td",{class:"pos"}, h("span",{}, pos)), h("td",{class:"name"}, pname(r.p), h("div",{class:"note"}, "Partido " + r.g.order)),
@@ -2358,10 +2363,10 @@ function viewRanking(dv){
   const ssel = seasons.length > 1 && (rankTab==="stb" || rankTab==="avg" || rankTab==="mp") ? h("label",{for:"season"},"Temporada", h("select",{id:"season", onchange:e=>{ rankSeason = e.target.value; render(); }}, seasons.map(([id,s])=>h("option",{value:id, selected:id===season}, s.name + (id===curSeason()?" (actual)":""))))) : null;
   const out = [h("section",{class:"card stack"}, seg, ssel)];
   const posCell = i => h("td",{class:"pos"}, h("span",{}, i+1));
-  if (rankTab === "dia") out.push(dayRankCard(todayStr(), me));
+  if (rankTab === "dia") out.push(...dayRankCards(todayStr(), me));
   if (rankTab === "stb"){
     const rows = Object.keys(R.stb).sort(cmpStb(R,dv)).map(p=>[p, R.stb[p]]);
-    out.push(card("Ranking Pool", "Cada día solo puntúan los ganadores: (jugadores del día − ganadores) ÷ ganadores. Solo cuentan los días con al menos 6 jugadores, invitados incluidos, y en campos de ranking.",
+    out.push(card("Ranking Pool", "Cada día solo puntúan los ganadores: (jugadores del día − ganadores) ÷ ganadores. Solo cuenta si juegan al menos 6, invitados incluidos, en el mismo campo de Puerta de Hierro. Si hay 6 o más en Arriba y 6 o más en Abajo, cuentan los dos campos, cada uno con sus ganadores.",
       rows.length ? h("div",{class:"tbl"}, h("table",{}, h("thead",{}, h("tr",{}, h("th",{},"#"), h("th",{class:"name"},"Jugador"), h("th",{},"Puntos"), h("th",{},"Jugados"), h("th",{},"Ganados"))),
         h("tbody",{}, rows.map(([p,r],i)=>h("tr",{class:(i===0?"top ":"")+(p===me?"me":"")}, posCell(i), h("td",{class:"name"},pname(p)), h("td",{class:"big"}, fmt1(r.pts)), h("td",{},r.days), h("td",{},r.wins))))))
       : h("p",{class:"empty"}, "Todavía no hay partidos terminados esta temporada.")));
@@ -2432,7 +2437,7 @@ function pdfBytes(pages, W, H){                                                 
   out += "trailer\n<< /Size " + (objs.length+1) + " /Root 1 0 R >>\nstartxref\n" + x + "\n%%EOF";
   return Uint8Array.from(out, c=>c.charCodeAt(0) & 255);
 }
-function dayPdf(d, rows, diff){                                                     // PDF de la clasificación del día
+function dayPdf(d, rows, diff, cname){                                                     // PDF de la clasificación del día
   const W = 595, H = 842, M = 36, RH = 30;
   const enc = t => String(t).normalize("NFC").replace(/\u2212/g, "-").replace(/[^\x20-\xff]/g, "?").replace(/[\\()]/g, m=>"\\" + m);
   const T = (x, y, t, o = {}) => (o.c || "0 0 0") + " rg BT /" + (o.b === 0 ? "F1" : "F2") + " " + (o.s || 18) + " Tf " + x.toFixed(1) + " " + y.toFixed(1) + " Td (" + enc(t) + ") Tj ET\n";
@@ -2441,16 +2446,16 @@ function dayPdf(d, rows, diff){                                                 
   const pages = []; let ops = "", y = 0, page = 0;
   const top = () => { if (ops) pages.push(ops); page++; y = H - M - 10;
     ops = T(M, y, "LPH Golf · Clasificación del día", {s:24}); y -= 26;
-    ops += T(M, y, fmtDay(d) + (page > 1 ? " · pág. " + page : ""), {s:15, b:0, c:"0.25 0.25 0.25"}); y -= 30;
+    ops += T(M, y, fmtDay(d) + (cname ? " · " + cname : "") + (page > 1 ? " · pág. " + page : ""), {s:15, b:0, c:"0.25 0.25 0.25"}); y -= 30;
     ops += T(X[0], y, "#", {s:14}) + T(X[1], y, "Jugador", {s:14}) + T(X[2], y, "Puntos", {s:14}) + T(X[3], y, "Campo", {s:14}) + T(X[4], y, "Hoyo", {s:14}); y -= 8; ops += L(y, "0.3"); y -= RH - 6; };
   top();
   let pos = 0, prev = null;
   rows.forEach((r, i) => { if (r.rel !== prev){ pos = i + 1; prev = r.rel; } if (y < M + 20) top();
     const dv = diff(r), col = !r.holes ? "0.45 0.45 0.45" : r.rel < 0 ? "0.1 0.55 0.2" : r.rel > 0 ? "0.85 0.1 0.1" : "0 0 0";
-    ops += T(X[0], y, pos, {s:18}) + T(X[1], y, pname(r.p).slice(0, 24), {s:18}) + T(X[2], y, r.pts, {s:20}) + T(X[3], y, r.holes ? dv : "-", {s:18, c:col}) + T(X[4], y, holesTxt(r) || "-", {s:18});
+    ops += T(X[0], y, pos, {s:18}) + T(X[1], y, S.guests[r.p] ? pname(r.p).replace(invTag(r.p), "").slice(0, 17).trim() + invTag(r.p) : pname(r.p).slice(0, 24), {s:18}) + T(X[2], y, r.pts, {s:20}) + T(X[3], y, r.holes ? dv : "-", {s:18, c:col}) + T(X[4], y, holesTxt(r) || "-", {s:18});
     ops += L(y - 10); y -= RH; });
   pages.push(ops);
-  savePdf(pdfBytes(pages, W, H), "clasificacion-LPH-" + d + ".pdf");
+  savePdf(pdfBytes(pages, W, H), "clasificacion-LPH-" + d + (cname ? "-" + cname.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^A-Za-z0-9]+/g, "-") : "") + ".pdf");
   toast("PDF de la clasificación generado");
 }
 async function waResults(id){                                                        // al terminar un partido con invitados comunes: el servidor les manda por WhatsApp el mismo PDF que «Generar PDF» (supabase/functions/wa-invitados)
@@ -3183,7 +3188,7 @@ function guestRender(){
   const y = $view.closest("main").scrollTop, mine = d.mine.map(id=>({id, ...S.games[id]})), tab = (v, l) => h("button",{type:"button", "aria-pressed":String(inv.tab===v), onclick:()=>{ inv.tab = v; render(); }}, l);
   const left = Object.keys(inv.pend).length;
   $view.replaceChildren(...[inv.err ? h("div",{class:"warn-box", role:"status"}, "Sin conexión. " + (left ? (left === 1 ? "Hay 1 resultado" : "Hay " + left + " resultados") + " sin guardar; se guardará solo cuando vuelva." : "Se ve lo último que llegó.")) : null,
-    ...(mine.length ? [h("section",{class:"card"}, h("div",{class:"seg", role:"group", "aria-label":"Qué ver"}, tab("card", "Mi tarjeta"), tab("rank", "Ranking hoy"))), ...(inv.tab === "rank" ? [dayRankCard(d.date, null)] : mine.flatMap(g=>[guestHole(g), guestCard(g)]))]
+    ...(mine.length ? [h("section",{class:"card"}, h("div",{class:"seg", role:"group", "aria-label":"Qué ver"}, tab("card", "Mi tarjeta"), tab("rank", "Ranking hoy"))), ...(inv.tab === "rank" ? dayRankCards(d.date, null) : mine.flatMap(g=>[guestHole(g), guestCard(g)]))]
       : [d.today ? card("Hoy no tienes partido", null, h("p",{class:"empty"}, "Cuando salga tu partido de hoy, lo verás aquí."))
                  : card("Tu partido es el " + fmtDay(d.date), null, h("p",{class:"empty"}, "Abre este mismo enlace ese día: podrás meter los golpes en la tarjeta de tu partido y ver el ranking del día."))])].filter(Boolean));
   $view.closest("main").scrollTop = y;
@@ -3527,7 +3532,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261226133824";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261227085407";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("cedit") && !document.getElementById("gsetup") && !document.getElementById("sure") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open){ try { if (document.visibilityState !== "visible") sessionStorage.setItem("lph-bgreload", "1"); } catch {} location.reload(); } } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
