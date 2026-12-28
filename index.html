@@ -838,7 +838,8 @@ function viewDias(dv){
           games.length ? [h("span",{class:"chip ok", style:"align-self:center"}, games.length + (games.length===1 ? " partido generado" : " partidos generados")),
               h("button",{class:"btn", type:"button", onclick:()=>gamesPdf(d, ck, games)}, "Generar PDF"),
               canWrite && canUndoGen(undoable(games)) ? h("button",{class:"btn ghost", type:"button", style:"color:var(--bad)", onclick:()=>undoGen(d, ck, undoable(games))}, "Deshacer y volver a generar") : null] : null,
-          canWrite && (me || isAdmin()) ? h("button",{class:"btn ghost", type:"button", onclick:()=>openNoteBox(d, ck)}, "+ Comentario") : null)));
+          canWrite && (me || isAdmin()) ? h("button",{class:"btn ghost", type:"button", onclick:()=>openNoteBox(d, ck)}, "+ Comentario") : null,
+          canWrite && canBeAdmin() && ss.some(s=>!inPlay(d, s.pid)) ? h("button",{class:"btn ghost", type:"button", style:"color:var(--bad)", onclick:()=>dropAll(d, ck)}, "Dar de baja a todos") : null)));
     }
   }
   out.push(card("Apuntados", null, dates.length ? list : h("p",{class:"empty"}, "Todavía no hay nadie apuntado. Pulsa «Apuntarme» y elige el día.")));
@@ -940,7 +941,7 @@ function signupMenu(s){                                                         
       !bookDay(s.date, s.courseId) ? null : h("button",{class:"btn ghost", type:"button", onclick:()=>{ close(); write(()=>db.doc(id).update({booking:!s.booking}), s.booking ? "Ya no coge hora" : "Coge hora"); }}, s.booking ? "Ya no cojo hora" : "Voy a coger hora"),
       h("div",{class:"row", style:"gap:6px;flex-wrap:wrap"}, h("span",{class:"note", style:"font-weight:700;align-self:center"}, "Turno:"),   // cambiar mañana / tarde
         [["m","Mañana"],["t","Tarde"],[null,"Sin decidir"]].map(([v,l])=>h("button",{class:"btn small" + ((s.shift || null) === v ? "" : " ghost"), type:"button", onclick:()=>{ close(); write(()=>db.doc(id).update({shift:v}), v ? "Turno: " + SHIFTS[v] : "Turno sin decidir"); }}, l))),
-      pg ? (!canEditGame(pg) ? h("p",{class:"note", style:"margin:0"}, "Ya está en un partido generado. Puede darle de baja un jugador de ese partido o el administrador.")
+      pg ? (started(pg) && !canEditGame(pg) ? h("p",{class:"note", style:"margin:0"}, "Su partido ya ha empezado. Puede retirarle un jugador de ese partido o el administrador.")   // sin empezar, cualquiera puede dar de baja
           : h("button",{class:"btn ghost", type:"button", style:"color:var(--bad)", onclick:()=>{ close(); started(pg) ? openRetire(pg, s.pid) : openDrop(pg, s.pid); }}, started(pg) ? "Se retira del partido" : "Dar de baja o sustituir"))
       : h("button",{class:"btn ghost", type:"button", style:"color:var(--bad)", onclick:()=>{ close(); write(async ()=>{ await db.doc(id).delete(); if (g) await db.doc("guests/"+s.pid).delete(); }, g ? "Invitado quitado" : "Baja hecha"); }}, g ? "Quitar invitado" : "Dar de baja"),
       h("button",{class:"btn", type:"button", onclick:close}, "Cerrar")));
@@ -1573,6 +1574,17 @@ async function putGame(id, doc){ await db.doc("games/"+id).set(doc); S.games[id]
 async function dropSignup(d, p){ const k = d + "_" + p;
   if (S.signups[k]) await db.doc("signups/"+k).delete();
   if (S.guests[p] && !Object.values(S.signups).some(s=>s.pid===p && s.date!==d)) await db.doc("guests/"+p).delete(); }
+const inPlay = (d, p) => Object.values(S.games).some(g=>g.date===d && !isLive(g) && g.players.includes(p) && (g.status !== "playing" || started(g)));   // en un partido empezado o terminado
+function dropAll(d, ck){                                                            // administrador: vacía un día y campo y deshace sus partidos sin empezar
+  const ps = dayPids(d).filter(s=>signCk(s) === ck && !inPlay(d, s.pid)).map(s=>s.pid), stay = dayPids(d).filter(s=>signCk(s) === ck).length - ps.length;
+  const ids = Object.keys(S.games).filter(id=>{ const g = S.games[id]; return g.date===d && !isLive(g) && g.status==="playing" && !started(g) && g.players.some(p=>ps.includes(p)); });
+  askSure("¿Dar de baja a " + (ps.length === 1 ? "1 apuntado" : "los " + ps.length + " apuntados") + " del " + fmtDay(d) + (ck ? " en " + S.courses[ck].name : "") + "?" + (ids.length ? " Se " + (ids.length === 1 ? "deshace su partido" : "deshacen sus " + ids.length + " partidos") + " y se borran sus apuestas." : "") + (stay ? " Los que ya están jugando se quedan." : ""), ()=>write(async ()=>{
+    if (ids.length){ const {data, error} = await sb.from("docs").select("id,data").eq("col", "games").in("id", ids); if (error) throw new Error(error.message);   // lo guardado de verdad: puede que alguien haya empezado mientras tanto
+      if (data.some(x=>x.data.status !== "playing" || started(x.data))) return toast("No se puede: ya hay un partido empezado"); }
+    for (const id of ids){ await db.doc("games/"+id).delete(); delete S.games[id]; }
+    if (ids.length) await fixSides(d, ids);
+    for (const p of ps) await dropSignup(d, p); render(); toast("Bajas hechas"); }));
+}
 function openDrop(g, p0){                                                           // antes del primer golpe: sustituir o dar de baja
   const {close, show} = modal("gdrop");
   const head = (t, back) => h("div",{class:"spread", style:"margin-bottom:10px"}, h("h3",{style:"margin:0"}, t), h("button",{class:"btn ghost small", type:"button", onclick: back || close}, back ? "← Atrás" : "Cerrar"));
@@ -1593,7 +1605,8 @@ function openDrop(g, p0){                                                       
         rest.length === 2 && four.length ? h("button",{class:"btn ghost", type:"button", onclick:()=>move(p, four)}, "Quitarlo y traer a uno de otro partido (3 + 3)") : null,
         rest.length === 2 ? h("button",{class:"btn ghost", type:"button", onclick:quit}, "Quitarlo: queda un partido de 2") : null,
         sizes && sizes.length <= all.length ? h("button",{class:"btn ghost", type:"button", onclick:()=>redraw(p, all, pool, sizes)}, "Quitarlo y volver a sortear (" + sizes.join(" + ") + ")") : null,
-        rest.length < 2 ? h("p",{class:"note", style:"margin:0"}, "Se quedaría un jugador solo. Pon un sustituto o elimina el partido.") : null)); };
+        rest.length < 2 ? h("button",{class:"btn ghost", type:"button", onclick:()=>run(p, async ()=>{ await db.doc("games/"+g.id).delete(); delete S.games[g.id]; await fixSides(g.date, [g.id]); await dropSignup(g.date, p); }, pname(p) + " dado de baja. Partido deshecho")},
+          "Quitarlo y deshacer el partido" + (rest.length ? ": " + names(rest) + " sigue apuntado, sin partido" : "")) : null)); };
   const sub = p => { const busy = new Set(Object.values(S.games).filter(x=>x.date===g.date && !isLive(x)).flatMap(x=>x.players));
     const inn = Object.values(S.signups).filter(s=>s.date===g.date && !busy.has(s.pid) && (S.players[s.pid] || S.guests[s.pid])).map(s=>s.pid);   // primero los apuntados que no tienen partido
     const oth = activeIds().filter(x=>!busy.has(x) && !inn.includes(x));
@@ -3536,7 +3549,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261228204500";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261228213000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("cedit") && !document.getElementById("gsetup") && !document.getElementById("sure") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open){ try { if (document.visibilityState !== "visible") sessionStorage.setItem("lph-bgreload", "1"); } catch {} location.reload(); } } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });

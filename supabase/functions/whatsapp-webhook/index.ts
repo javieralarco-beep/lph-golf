@@ -71,6 +71,19 @@ const listed = (w: World) => Object.values(w.sg).filter((s: Any) => s.date >= w.
 
 const canBook = (w: World, s: Any) => !w.days[s.date]?.noBooking && (!s.courseId || s.courseId.startsWith("ph-"));
 const isLive = (g: Any) => g.draw === "directo" || g.draw === "tarjeta";       // partidas sueltas, no los partidos del día
+const started = (g: Any) => Object.values(g.scores || {}).some((s: Any) => s && Object.keys(s).length) || Object.values(g.stbFinal || {}).some((v) => v != null) || Object.values(g.retired || {}).some(Boolean);
+/** Saca a un jugador de un partido sin empezar, como dropFrom y fixSides en la app. Si queda uno solo, el partido se deshace. */
+async function leaveGame(w: World, id: string, pid: string) {
+  const g = w.games[id], d = { ...g, players: g.players.filter((x: string) => x !== pid) };
+  for (const k of ["hcp", "teeBy", "scores", "noPress", "pairStrokes", "betPrice", "noIndivP"]) if (d[k]) d[k] = Object.fromEntries(Object.entries(d[k]).filter(([x]) => !x.split("__").includes(pid)));
+  if (g.players.length === 4) { delete d.teams; delete d.dblX; delete d.minipool; if (d.betPrice) delete d.betPrice.dobles; if (g.noIndiv && !g.noDoubles) d.noIndiv = false; }
+  const gone = d.players.length < 2;
+  if (w.write) {
+    ok(gone ? await db.from("docs").delete().eq("col", "games").eq("id", id) : await db.from("docs").update({ data: d }).eq("col", "games").eq("id", id));
+    for (const [sid, x] of Object.entries(await docs("sidebets"))) if ((x.gA === id || x.gB === id) && (gone || x.A === pid || x.B === pid)) ok(await db.from("docs").delete().eq("col", "sidebets").eq("id", sid));
+  }
+  if (gone) delete w.games[id]; else w.games[id] = d;
+}
 const teeId = (date: string, c: string | null) => date + "_" + (c || "");
 /** Horas de salida de un día y campo: las de los partidos ya generados o, si no hay, las previstas. */
 function teesOf(w: World, date: string, c: string | null): string[] {
@@ -241,7 +254,9 @@ async function enroll(w: World, a: Action, t: Target, me: string | null, fromLis
   if (cur && isOther(cur.courseId)) return say("sin cambios: ya está en " + (w.courses[cur.courseId]?.name ?? cur.courseId));
   if (a.type === "drop") {
     if (!cur) { w.dropped.add(person); return; }
-    if (Object.values(w.games).some((g: Any) => g.date === a.date && g.status === "playing" && g.players?.includes(pid))) return say("duda: ya está en un partido generado, la baja se hace en la app");
+    const game = Object.entries(w.games).find(([, g]) => g.date === a.date && !isLive(g) && g.players?.includes(pid));
+    if (game && (game[1].status !== "playing" || started(game[1]))) return say("duda: su partido ya ha empezado, la retirada se hace en la app");
+    if (game) await leaveGame(w, game[0], pid!);
     if (w.write) ok(await db.from("docs").delete().eq("col", "signups").eq("id", a.date + "_" + pid));
     delete w.sg[a.date + "_" + pid]; w.dropped.add(person); return say("baja");
   }
