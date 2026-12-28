@@ -6,7 +6,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import Anthropic from "npm:@anthropic-ai/sdk@1.25.0";
 import { jsonSchemaOutputFormat } from "npm:@anthropic-ai/sdk@1.25.0/helpers/json-schema";
-import { type Action, buildList, changed, checkActions, commentDays, courseOfTimes, dayName, type Decision, findPeople, isCommand, isNick, isOther, join, labels, madridDay, matchCount, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, resolveCourse, type Signup, takeDays, type Tee, unclearIntent, yesNo } from "./logic.ts";
+import { type Action, addDays, buildList, changed, checkActions, commentDays, courseOfTimes, dayName, type Decision, findPeople, isCommand, isNick, isOther, join, labels, madridDay, matchCount, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, readResults, resolveCourse, type Signup, takeDays, type Tee, unclearIntent, yesNo } from "./logic.ts";
+import { lphHcps, xr } from "./hcp.ts";
 import { matchesPdf } from "./pdf.ts";
 
 const url = Deno.env.get("SUPABASE_URL")!;
@@ -181,6 +182,63 @@ async function comment(w: World, m: Msg, date: string, by: string | null, name: 
 /** Comentarios de la app para el listado. Los de un campo sin apuntados van con el primero. */
 const commentsOf = (w: World, date: string, c: string | null, first: boolean, all: (string | null)[]) => Object.values(w.comments).filter((x: Any) => { const k = w.courses[x.courseId] ? x.courseId : null; return x.date === date && !isOther(k) && (k === c || (first && !all.includes(k))); })
   .sort((a: Any, b: Any) => (a.at || 0) - (b.at || 0)).map((x: Any) => { const p = w.players[x.by], who = p ? w.nicks[x.by] || p.short || p.name : x.via === "whatsapp" ? "" : "Admin"; return (who ? who.trim() + ": " : "") + String(x.text || "").replace(/\s+/g, " ").trim(); });
+const byHole = (g: Any) => Object.values(g.scores || {}).some((s: Any) => s && Object.values(s).some((v) => v != null)) || Object.values(g.retired || {}).some(Boolean);
+const hhmm = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Madrid", hour: "2-digit", minute: "2-digit" });
+const mins = (t: string) => +t.slice(0, 2) * 60 + +t.slice(3, 5);
+/** Resultados Stableford escritos en el chat: van a la tarjeta de los partidos que no se han apuntado hoyo a hoyo y, con todos los jugadores, el partido se cierra. Si falta algo no se escribe nada y se avisa. */
+async function results(m: Msg, me: string | null, w: World, before: Msg[]): Promise<Any> {
+  const at = Date.parse(m.at), said = madridDay(at), r = readResults(m.text, said); if (!r) return null;
+  const gamesAt = (date: string) => Object.entries(w.games).filter(([, g]) => g.date === date && g.draw !== "tarjeta" && !g.xc);
+  const name = (p: string) => (w.guests[p]?.short || w.guests[p]?.name || w.nicks[p] || w.players[p]?.short || w.players[p]?.name || "").trim();
+  const find = (who: string, date: string) => { const pool = [...new Set(gamesAt(date).flatMap(([, g]) => g.players as string[]))];      // solo entre los que tienen partido ese día
+    const nick = pool.filter((p) => norm(w.nicks[p] || "") === norm(who)); return nick.length ? nick : findPeople(who, pool.map((id) => ({ id, name: (w.guests[id] ?? w.players[id])?.name || "", short: (w.guests[id] ?? w.players[id])?.short }))); };
+  const free = (g: Any) => g.status === "playing" && !byHole(g);
+  const has = (date: string, ok: (g: Any) => boolean) => r.rows.some((x) => find(x.who, date).some((p) => gamesAt(date).some(([, g]) => ok(g) && g.players.includes(p))));
+  const dates = r.date ? [r.date] : [said, addDays(said, -1)], date = dates.find((d) => has(d, free));             // sin decir el día: hoy o, si no, ayer
+  const old = before.map((x) => ({ x, r: readResults(x.text, madridDay(Date.parse(x.at))) })).filter((o) => o.r && (o.r.date ?? madridDay(Date.parse(o.x.at))) === (date ?? said));
+  if (r.rows.length < 2 && !old.length) return null;                                // «Sami 32» suelto solo completa un listado anterior
+  const tell = (text: string) => { w.notes.push({ quote: m.id_message, text }); return { source: "resultados", duda: text }; };
+  if (!date) {
+    if (dates.some((d) => has(d, (g) => g.status === "playing"))) return r.rows.length > 1 ? tell("No he metido los resultados: ese partido ya tiene hoyos apuntados en la app. Terminadlo allí.") : null;
+    if (dates.some((d) => has(d, () => true))) return { source: "resultados", res: ["sin cambios: el partido ya está en la app"] };
+    return r.rows.length > 1 && r.rows.every((x) => findPeople(x.who, people(w.players)).length) ? tell("No he metido los resultados: esos jugadores no tienen partido ese día en la app.") : null;
+  }
+  const pts: Record<string, number> = {}, doubt: string[] = [];
+  for (const o of old) for (const x of o.r!.rows) { const f = find(x.who, date); if (f.length === 1) pts[f[0]] = x.pts; }   // cada jugador puede poner el suyo en un mensaje distinto
+  const found = r.rows.map((x) => find(x.who, date)), sure = found.filter((f) => f.length === 1).map((f) => f[0]), mine = new Set<string>();
+  const only = gamesAt(date).filter(([, g]) => free(g) && g.players.length === r.rows.length && sure.length > 1 && sure.every((p) => g.players.includes(p)));
+  r.rows.forEach((x, i) => { let f = found[i];
+    if (f.length > 1 && only.length === 1) f = f.filter((p) => only[0][1].players.includes(p) && !sure.includes(p));      // «Borja» y hay dos: el que juega con los demás de la lista
+    if (f.length === 1) { pts[f[0]] = x.pts; mine.add(f[0]); } else doubt.push(x.who); });
+  const res: string[] = [], closed: string[] = [], miss: string[] = [];
+  const now = hhmm.format(new Date(at));
+  for (const [id, g] of gamesAt(date)) {
+    if (!free(g) || !g.players.some((p: string) => mine.has(p))) continue;
+    if (date === said && g.teeTime && mins(now) < mins(g.teeTime) + 120) continue;   // aún no han podido terminar: no son resultados
+    const lack = g.players.filter((p: string) => !Number.isFinite(g.stbFinal?.[p]) && pts[p] === undefined);
+    if (lack.length) { miss.push(...lack.map(name)); continue; }
+    const c = w.courses[g.courseId]; if (!c) return tell("No he cerrado el partido: en la app no tiene campo. Ponlo allí y mandad otra vez los resultados.");
+    const by = me ?? "admin", t = Date.now(); let prep = {};
+    if (g.setup) {                                                                   // nadie lo preparó: amarillas y handicap LPH o, en campos que no puntúan, el de federación
+      const lph = c.ranking ? lphHcps(w.players, w.games, w.courses, date) : null, none = (keys: string[]) => Object.fromEntries(keys.map((k) => [k, null]));
+      const hcp = Object.fromEntries(g.players.map((p: string) => { const v = w.guests[p] ? w.guests[p].hcp : lph ? lph[p] : w.players[p]?.fed; return [p, v == null || v === "" || !Number.isFinite(Number(v)) ? null : xr(Number(v))]; }));
+      const nohcp = g.players.filter((p: string) => hcp[p] === null); if (nohcp.length) return tell(`No he cerrado el partido: falta el handicap de ${join(nohcp.map(name), "y")}. Ponlo en la app y mandad otra vez los resultados.`);
+      prep = { setup: false, tee: (c.tees || []).find((x: Any) => /amarill/i.test(x.name))?.name ?? null, teeBy: none(g.players), hcpMode: lph ? "lph" : "fed", hcp, hcpEdited: none(g.players), setupBy: by, askTeams: false, noIndiv: true, noDoubles: true };
+    }
+    const stbFinal = Object.fromEntries(g.players.map((p: string) => [p, Number.isFinite(g.stbFinal?.[p]) ? g.stbFinal[p] : pts[p]]));
+    if (w.write) {                                                                   // sobre lo último guardado: alguien puede estar metiendo golpes ahora mismo
+      const cur = (ok(await db.from("docs").select("id,data").eq("col", "games").eq("id", id)) as Any[])[0]?.data; if (!cur || !free(cur) || cur.players.join() !== g.players.join() || !!cur.setup !== !!g.setup) continue;
+      const data = { ...cur, ...prep, stbFinal, status: "validated", finishedBy: by, finishedAt: t, validatedBy: by, validatedAt: t };
+      ok(await db.from("docs").update({ data, updated_at: new Date().toISOString() }).eq("col", "games").eq("id", id)); w.games[id] = data;
+    }
+    closed.push(g.players.map((p: string) => `${name(p)} ${stbFinal[p]}`).join(", ")); res.push(`${date}: partido cerrado con ${closed[closed.length - 1]}`);
+  }
+  if (closed.length) w.notes.push({ quote: m.id_message, text: `Resultados metidos en la app y partido cerrado: ${closed.join(" / ")}.` });
+  if (!miss.length && (closed.length || !doubt.length)) return res.length ? { source: "resultados", res } : null;
+  if (!miss.length && !doubt.length) return null;
+  const who = doubt.length ? `no sé quién ${doubt.length > 1 ? "son" : "es"} ${join(doubt.map((x) => `«${niceName(x)}»`), "y")} en los partidos de ese día` : "", lack = miss.length ? `falta el resultado de ${join(miss, "y")}` : "";
+  return { ...tell(`${closed.length ? "Queda un partido sin cerrar" : "No he cerrado el partido"}: ${[who, lack].filter(Boolean).join(" y ")}. Escribid el nombre y los puntos, por ejemplo: «${miss[0] ?? "Diego"} 32».`), ...(res.length ? { res } : {}) };
+}
 /** Un mensaje que no apunta a nadie puede ser un comentario sobre un día con partido. */
 async function chat(w: World, m: Msg, me: string | null, said: string, recentDays: string[]): Promise<Any> {
   const res: string[] = [];
@@ -198,6 +256,7 @@ async function apply(m: Msg, w: World): Promise<Any> {
   const recentDays = [...new Set(before.flatMap((r) => takeDays(norm(r.text), madridDay(Date.parse(r.at))).days))];
   const ans = await answer(m, me, w); if (ans) return ans;
   const dr = drawReply(m, w, before); if (dr) return dr;
+  const rs = await results(m, me, w, before); if (rs) return rs;
   let source = "reglas", d: Decision = parseRules(m.text, { me, today: said, signups, recentDays });
   if (d.kind === "claude") {
     const c = await askClaude({ hoy: said, escribe: { nombre: me ? w.players[me].name : m.name }, jugadores: people(w.players).map((p) => [p.name, p.short]), campos: Object.keys(w.courses).filter((x) => !isOther(x)).map((x) => ({ courseId: x, nombre: w.courses[x].name })),
@@ -358,6 +417,7 @@ async function admin(b: Any, cfg: Record<string, string>) {
     case "groups": return (await green(cfg, "getContacts")).filter((c: Any) => String(c.id).endsWith("@g.us"));
     case "participants": { const g = await green(cfg, "getGroupData", { groupId: cfg.group_id }); const names = Object.fromEntries((await green(cfg, "getContacts")).map((c: Any) => [c.id, c.contactName || c.name]));
       return { subject: g.subject, participants: g.participants.map((p: Any) => ({ phone: phoneOf(p.phoneNumber || p.id), name: names[p.phoneNumber || p.id] ?? null })) }; }
+    case "hcp": { const [p, g, c] = await Promise.all([docs("players"), docs("games"), docs("courses")]); return lphHcps(p, g, c, "9999"); }
     case "tick": return await tick(!!b.force);
     default: return { error: "acción desconocida" };
   }
@@ -389,5 +449,7 @@ Deno.serve(async (req) => {
   if (String(text).split("\n").some(isCommand)) (globalThis as any).EdgeRuntime.waitUntil(tick(true).catch((e) => console.error(String((e as Error).message))));
   // deno-lint-ignore no-explicit-any
   else if (yesNo(String(text)) && parse(cfg.draws, []).some((d: Draw) => d.state === "open")) (globalThis as any).EdgeRuntime.waitUntil(tick(false, true).catch((e) => console.error(String((e as Error).message))));   // el sorteo no espera a la media hora
+  // deno-lint-ignore no-explicit-any
+  else if (readResults(String(text), madridDay(at))) (globalThis as any).EdgeRuntime.waitUntil(tick(false, true).catch((e) => console.error(String((e as Error).message))));   // los resultados, tampoco
   return json({ ok: true });
 });

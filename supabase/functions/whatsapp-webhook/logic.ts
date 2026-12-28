@@ -163,6 +163,24 @@ export function readList(raw: string, today: string): List | null {
 }
 export const parseList = (raw: string, today: string): Action[] | null => readList(raw, today)?.actions ?? null;
 
+/** Resultados Stableford de un partido: «Borja e 36 / Diego 32 / Vega 31», cada uno en su línea o seguidos. date null: no dicen el día. */
+export type Results = { date: string | null; rows: { who: string; pts: number }[] };
+const ROW = /(\p{L}[\p{L}\p{M}´'’.\- ]*?)\s*[:=–-]*\s*(?<!\d)(\d{1,2})(?![\d:/])(?:\s*(?:puntos?|pts?|p|stableford|stb)(?!\p{L})\.?)?/giu;
+export function readResults(raw: string, today: string): Results | null {
+  if (raw.length > 700 || raw.includes("?")) return null;
+  let date: string | null = null; const rows: Results["rows"] = [];
+  for (const line of raw.split("\n")) {
+    const t = norm(line).replace(/\b(?:resultados?|stableford|puntos|partido|tarjetas?)\b/g, " "), past = /\bayer\b/.test(t) ? addDays(today, -1) : null, h = past ? null : header(t, today);
+    if (past || h) { date = past ?? (h!.bare && h!.date > today ? addDays(h!.date, -7) : h!.date); continue; }      // «domingo» escrito el lunes es el de ayer
+    const got: Results["rows"] = []; let bad = false;
+    const rest = line.replace(/\([^)]*\)/g, " ").replace(/^\s*\d{1,2}\s*[.)ºª-]+\s*/, "").replace(ROW, (_m, n, v) => { const who = cleanName(n.replace(/^y\s+/i, "")); if (who) got.push({ who, pts: +v }); else bad = true; return " "; });
+    if (!bad && !/[\p{L}\d€$%+]/u.test(rest.replace(/\by\b/gi, " "))) rows.push(...got);
+  }
+  // un listado de handicaps tiene la misma forma, pero con números bajos
+  if (!rows.length || (date && date > today) || rows.some((r) => r.pts < 5 || r.pts > 60) || rows.reduce((s, r) => s + r.pts, 0) / rows.length < 20) return null;
+  return { date, rows };
+}
+
 /** «envíalo a la app», «manda el listado»… en una línea suelta: pasar lo del chat a la app y mandar el listado ya. */
 const CMD = /^(?:por favor )?(?:envia\w*|manda\w*|pasa\w*|sube\w*|subid\w*|actualiza\w*)(?: (?:el listado|la lista|todo))?(?: (?:a la app|al chat|al grupo))?(?: (?:por favor|porfa|gracias))?$/;
 export const isCommand = (line: string) => { const t = norm(line); return CMD.test(t) && /\b(app|listado|lista)\b/.test(t); };

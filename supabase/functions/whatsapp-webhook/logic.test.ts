@@ -1,4 +1,4 @@
-import { buildList, changed, checkActions, commentDays, courseOfTimes, matchCount, type Ctx, findPeople, isCommand, isNick, labels, pickAnswer, question, madridDay, norm, parseList, parseRules, readList, readTimes, resolveCourse, takeDays, takeTimes, unclearIntent, yesNo } from "./logic.ts";
+import { buildList, changed, checkActions, commentDays, courseOfTimes, matchCount, type Ctx, findPeople, isCommand, isNick, labels, pickAnswer, question, madridDay, norm, parseList, parseRules, readList, readResults, readTimes, resolveCourse, takeDays, takeTimes, unclearIntent, yesNo } from "./logic.ts";
 const eq = (a: unknown, b: unknown, m: string) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(`${m}: ${x} ≠ ${y}`); };
 const T = "2026-12-28";                                                    // lunes
 const su = (pid: string, date: string, courseId: string | null = "ph-abajo") => ({ pid, date, courseId, booking: false });
@@ -109,4 +109,11 @@ Deno.test("listado de salida", () => {
   eq(readList(n.text, T), { ...readList("Sábado\nDiego\nVega", T) }, "los comentarios no se vuelven a leer"); eq(changed(buildList(rows.slice(0, 2), T, String).sig, n.sig, T), true, "un comentario es un cambio");
   eq(changed(b.sig, buildList(rows, "2027-01-03", String).sig, "2027-01-03"), false, "pasar de día no es un cambio"); eq(changed(b.sig, buildList(rows.slice(1), T, String).sig, T), true, "una baja sí");
   eq(["Envíalo a la app", "Súbelo a la app", "manda el listado", "envíalo a la app por favor", "envíalo", "manda fotos", "te lo envío a la app"].map(isCommand), [true, true, true, true, false, false, false], "comando");
+});
+Deno.test("resultados stableford", () => {
+  const r = (t: string, d = "2027-01-04") => { const x = readResults(t, d); return x && [x.date, ...x.rows.map((y) => y.who + "=" + y.pts)].join(); };   // lunes
+  const want = ",Borja e=36,Diego=32,Vega=31,Sami=32";
+  for (const t of ["Borja e 36\nDiego 32 \nVega 31\nSami 32", "Borja e 36, Diego 32, Vega 31 y Sami 32", "Borja e 36 Diego 32 Vega 31 Sami 32", "Resultados\n1. Borja e: 36 pts\n2. Diego - 32\n3. Vega (10) 31 puntos\n4. Sami 32p 🏆\n\nGran día"]) eq(r(t), want, t);
+  eq([r("Domingo\nDiego 32\nVega 31"), r("Ayer\nDiego 32\nVega 31"), r("Sami 32")], ["2027-01-03,Diego=32,Vega=31", "2027-01-03,Diego=32,Vega=31", ",Sami=32"], "con día");
+  for (const t of ["Diego 8\nVega 10\nJavier 11", "Jueves 31\nDiego\nVega", "13 05 y 13 15", "Salida 13 10 20 y 30", "Diego 20€\nVega 20€", "Martes\nDiego 32\nVega 31", "Llego a las 13 30", "¿Diego 32?", "Jueves 13 05\nDiego\nVega"]) eq(r(t), null, t);
 });
