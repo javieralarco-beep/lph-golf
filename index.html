@@ -2628,9 +2628,11 @@ function hcpPdf(ids, dv){                                                       
     y -= 22; ops += T(M, y, "Media de las 5 mejores de las 10 últimas vueltas que computan (tope: federación + 2).", {s:12, b:0, c:"0.35 0.35 0.35"});
     y -= 16; ops += T(M, y, "En rojo, las 5 que entran en la media (la más reciente a la izquierda). En verde, la federación que ha cambiado esta semana.", {s:12, b:0, c:"0.35 0.35 0.35"});
     y -= 16; ops += T(M, y, "LPH en verde si bajó en la última jornada que computa y en rojo si subió; en negrita los que cambiaron, con la diferencia entre paréntesis.", {s:12, b:0, c:"0.35 0.35 0.35"});
+    if (lastDay) { y -= 16; ops += "0.05 0.3 0.75 RG 1.8 w " + M + " " + (y - 3).toFixed(1) + " 18 13 re S\n" + T(M + 24, y, "Con recuadro azul, el resultado del último día jugado (" + fmtDate(lastDay) + "). Si además está en rojo, entra en la media.", {s:12, b:0, c:"0.35 0.35 0.35"}); }
     ops += foot;                                                                     // al pie: fecha de la última actualización de la federación
     y -= 26; ops += head(y); y -= RH; };
   const rf = [S.config?.rfegAt, ...Object.values(S.players).flatMap(x=>Object.keys(x.fedHist || {}))].filter(Boolean).sort().pop();   // la última revisión o el último cambio guardado, lo que sea más reciente
+  const lastDay = ids.flatMap(p=>dv.st[p].histD || []).filter(Boolean).sort().pop();   // último día con resultados que computan
   const foot = L(M, M + 28, W - M, M + 28, "0.4", 1) + T(M, M, rf ? "Hándicap federación actualizado a fecha " + fmtDate(rf) : "Hándicap federación no actualizado", {s:24, b:1});
   const lastPool = Object.keys(dv.dayChg || {}).sort().pop(), chg = lastPool ? dv.dayChg[lastPool] || {} : {};   // cambio de handicap LPH en la última pool
   newPage();
@@ -2644,6 +2646,7 @@ function hcpPdf(ids, dv){                                                       
     if (cb) ops += T(cols[4] + 15.2 * String(fmtH(s.D)).length + 2, y, "(" + (dd > 0 ? "+" : "-") + String(Math.abs(dd)).replace(".", ",") + ")", {s:18, b:1, c:cc});
     hv.forEach((v,k)=>{ const red = used.has(k);
       ops += T(v0 + k*vw + 1, y + 1, fmtV(v), {s:19, c: red ? "0.85 0.1 0.1" : "0 0 0"});
+      if (lastDay && s.histD?.[k] === lastDay) ops += "0.05 0.3 0.75 RG 1.8 w " + (v0 + k*vw - 3).toFixed(1) + " " + (y - 2.5).toFixed(1) + " " + (vw - 2).toFixed(1) + " " + (RH - 5) + " re S\n";
     });
     ops += L(M, y - 5, W - M, y - 5); y -= RH; });
   { const ch = Object.entries(chg).filter(([id])=>S.players[id]).sort((a,b)=>pname(a[0]).localeCompare(pname(b[0]),"es"));   // nota: quién sube y quién baja
@@ -3549,7 +3552,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261228213000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261228214500";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("cedit") && !document.getElementById("gsetup") && !document.getElementById("sure") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open){ try { if (document.visibilityState !== "visible") sessionStorage.setItem("lph-bgreload", "1"); } catch {} location.reload(); } } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
