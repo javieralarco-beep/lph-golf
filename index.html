@@ -2059,7 +2059,7 @@ function scorecard(g){
     const add = h("button",{class:"btn small", type:"button", onclick:()=>{ const n = Number(num.value);
       if (!sel.value) return; if (num.value === "" || !Number.isInteger(n) || n < 0 || n > 60) return toast("Pon los puntos Stableford (0 a 60)");
       write(()=>db.doc("games/"+g.id).update({stbFinal:{[sel.value]:n}}), pname(sel.value) + ": " + n + " pts"); }}, "Guardar");
-    sfCard = (card("Solo resultado Stableford final", "Para quien no apunta hoyo a hoyo. Cuenta para el ranking Stableford y el handicap, pero no juega match play ni dobles en este partido.",
+    sfCard = (card("Solo resultado Stableford final", "Para quien no apunta hoyo a hoyo. Cuenta para la pool, los rankings y el handicap, pero no juega match play, dobles ni minipool en este partido.",
       fin.length ? h("div",{class:"stack"}, fin.map(p=>h("div",{class:"row", style:"justify-content:space-between"}, h("span",{}, pname(p) + ": ", h("b",{}, stbFin(g,p) + " pts")),
         h("button",{class:"btn ghost small", type:"button", onclick:()=>write(()=>db.doc("games/"+g.id).update({stbFinal:{[p]:null}}), pname(p) + " vuelve a hoyo a hoyo")}, "Quitar")))) : null,
       rest.length ? h("div",{class:"row", style:"margin-top:8px;align-items:flex-end"}, h("label",{for:"sf-p-"+g.id}, "Jugador", sel), h("label",{for:"sf-n-"+g.id}, "Stableford", num), add) : null));
@@ -2236,7 +2236,7 @@ function poolCard(g){
 }
 const MINI_SHARE = [1, -1/6, -1/3, -1/2];                                            // minipool: 1º gana el 100 %; 2º paga 1/6, 3º 1/3, 4º 1/2
 function minipoolMoney(g, calc){                                                    // empates: se reparten a partes iguales los puestos empatados
-  const x = Number(g.minipool); if (g.players.length !== 4 || !Number.isFinite(x) || x <= 0) return null;
+  const x = Number(g.minipool); if (g.players.length !== 4 || !Number.isFinite(x) || x <= 0 || g.players.some(p=>stbFin(g, p) != null)) return null;   // con solo el resultado final no se juegan apuestas
   const ord = [...g.players].sort((a,b)=>calc.stb[b].pts - calc.stb[a].pts), out = {};
   for (let i = 0; i < 4;){ let j = i; while (j + 1 < 4 && calc.stb[ord[j+1]].pts === calc.stb[ord[i]].pts) j++;
     const share = MINI_SHARE.slice(i, j+1).reduce((t,v)=>t+v,0) / (j - i + 1); for (let k = i; k <= j; k++) out[ord[k]] = share * x; i = j + 1; }
@@ -2258,7 +2258,8 @@ function minipoolCard(g, calc, editable){
     (()=>{ const br = miniBreak(x); if (inp) inp.addEventListener("input", ()=>br.set(inp.value));
       return h("div",{style:"display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap"},
         inp ? h("label",{style:"flex-direction:row;align-items:center;gap:8px"}, h("span",{class:"note"}, "Tarifa minipool (€)"), inp) : (x ? h("p",{class:"note", style:"margin:0"}, "Tarifa: " + x + " €") : null), br); })(),
-    x ? h("div",{class:"tbl", style:"margin-top:8px"}, h("table",{}, h("tbody",{}, ord.map((p,i)=>h("tr",{}, h("td",{class:"pos"}, h("span",{}, i+1)), h("td",{class:"name"}, pname(p)), h("td",{}, calc.stb[p].pts + " pts"),
+    x && !mp ? h("p",{class:"note", style:"margin:8px 0 0"}, "No se juega: hay jugadores con solo el resultado Stableford final.") : null,
+    mp ? h("div",{class:"tbl", style:"margin-top:8px"}, h("table",{}, h("tbody",{}, ord.map((p,i)=>h("tr",{}, h("td",{class:"pos"}, h("span",{}, i+1)), h("td",{class:"name"}, pname(p)), h("td",{}, calc.stb[p].pts + " pts"),
       h("td",{class:"big", style:"text-align:right;color:" + (mp[p] > 0 ? "var(--good)" : mp[p] < 0 ? "var(--bad)" : "inherit")}, fmtEur(mp[p]))))))) : null);
 }
 function priceCtl(g, m, editable, na, nb){                                          // precio de cada apuesta de este partido
@@ -3552,7 +3553,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261228214500";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261228220000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("cedit") && !document.getElementById("gsetup") && !document.getElementById("sure") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open){ try { if (document.visibilityState !== "visible") sessionStorage.setItem("lph-bgreload", "1"); } catch {} location.reload(); } } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
