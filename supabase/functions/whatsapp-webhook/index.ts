@@ -6,7 +6,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import Anthropic from "npm:@anthropic-ai/sdk@1.25.0";
 import { jsonSchemaOutputFormat } from "npm:@anthropic-ai/sdk@1.25.0/helpers/json-schema";
-import { type Action, buildList, changed, checkActions, type Decision, findPeople, isCommand, isOther, madridDay, niceName, norm, parseRules, type Person, phoneOf, resolveCourse, type Signup, takeDays, unclearIntent } from "./logic.ts";
+import { type Action, buildList, changed, checkActions, type Decision, findPeople, isCommand, isNick, isOther, labels, madridDay, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, resolveCourse, type Signup, takeDays, unclearIntent } from "./logic.ts";
 
 const url = Deno.env.get("SUPABASE_URL")!;
 const db = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
@@ -52,7 +52,9 @@ async function askClaude(input: unknown): Promise<{ intent: string; actions: Act
 }
 
 type Msg = { id_message: string; at: string; phone: string | null; name: string; text: string };
-type World = { today: string; players: Record<string, Any>; courses: Record<string, Any>; games: Record<string, Any>; days: Record<string, Any>; commons: Record<string, Any>; guests: Record<string, Any>; sg: Record<string, Any>; phones: Record<string, string>; recent: Msg[]; dropped: Set<string>; write: boolean };
+/** Nombre con varios candidatos ese día. ids: p:jugador o c:invitado común. */
+type Asked = { name: string; date: string; courseId: string | null; ids: string[]; at: string; sent: boolean; done: boolean };
+type World = { today: string; players: Record<string, Any>; courses: Record<string, Any>; games: Record<string, Any>; days: Record<string, Any>; commons: Record<string, Any>; guests: Record<string, Any>; sg: Record<string, Any>; phones: Record<string, string>; recent: Msg[]; dropped: Set<string>; nicks: Record<string, string>; asked: Asked[]; notes: { text: string; quote: string }[]; write: boolean };
 const people = (m: Record<string, Any>): Person[] => Object.entries(m).filter(([, x]) => x.active !== false).map(([id, x]) => ({ id, name: x.name || "", short: x.short }));
 /** Persona y día, igual para jugadores e invitados (el id de un invitado cambia cada día). */
 const keyOf = (w: World, s: Any) => s.date + "|" + (s.guest ? norm(w.guests[s.pid]?.name ?? s.pid) : s.pid);
@@ -66,6 +68,7 @@ async function apply(m: Msg, w: World): Promise<Any> {
   const me = (m.phone && w.phones[m.phone]) || (byName.length === 1 ? byName[0] : null);
   const before = w.recent.filter((r) => r.id_message !== m.id_message && r.at <= m.at).slice(-15);
   const recentDays = [...new Set(before.flatMap((r) => takeDays(norm(r.text), madridDay(Date.parse(r.at))).days))];
+  const ans = await answer(m, me, w); if (ans) return ans;
   let source = "reglas", d: Decision = parseRules(m.text, { me, today: said, signups, recentDays });
   if (d.kind === "claude") {
     const c = await askClaude({ hoy: said, escribe: { nombre: me ? w.players[me].name : m.name }, jugadores: people(w.players).map((p) => [p.name, p.short]), campos: Object.keys(w.courses).filter((x) => !isOther(x)).map((x) => ({ courseId: x, nombre: w.courses[x].name })),
@@ -76,46 +79,76 @@ async function apply(m: Msg, w: World): Promise<Any> {
     d = c?.intent === "act" && checkActions(c.actions, w.today, new Set(Object.keys(w.courses))) ? { kind: "act", actions: c.actions } : { kind: "ask", why: "no está claro" };
   }
   if (d.kind === "ignore") return null;
-  if (d.kind !== "act") return { source, duda: d.kind === "ask" ? (d.why === "phone" ? "teléfono sin jugador" : d.why) : "" };
+  if (d.kind !== "act") { const phone = d.kind === "ask" && d.why === "phone"; ask(w, m, phone ? "phone" : "unclear"); return { source, duda: phone ? "teléfono sin jugador" : "no está claro" }; }
 
   const res: string[] = [];
   for (const a of d.actions) {
     const say = (t: string) => res.push(`${a.date} ${a.who ?? (me ? w.players[me].name : m.name)}: ${t}`);
     if (a.date < w.today) continue;
-    let pid: string | null = null, guest: Any = null;
-    if (a.who === null) { pid = me; if (!pid) { say("duda: teléfono sin jugador"); continue; } }
-    else {
-      const inDay = Object.values(w.sg).filter((s: Any) => s.date === a.date && s.guest && w.guests[s.pid]).map((s: Any) => ({ id: s.pid, name: w.guests[s.pid].name, short: w.guests[s.pid].short }));
-      const p = findPeople(a.who, people(w.players)), c = findPeople(a.who, people(w.commons)), g = findPeople(a.who, inDay);
-      if (p.length === 1) pid = p[0];
-      else if (p.length > 1) { say("duda: puede ser " + p.map((x) => w.players[x].name).join(" o ")); continue; }
-      else if (g.length) continue;                                                  // ese invitado ya está apuntado ese día
-      else if (c.length > 1) { say("duda: puede ser " + c.map((x) => w.commons[x].name).join(" o ")); continue; }
-      else if (c.length === 1) { const x = w.commons[c[0]]; guest = { name: x.name, hcp: x.hcp ?? null, cg: c[0], short: x.short }; }
-      else guest = { name: niceName(a.who), hcp: null };                             // desconocido: invitado con el handicap pendiente
+    if (a.who === null) { if (me) await enroll(w, a, { pid: me }, me, !!d.list, say); else { say("duda: teléfono sin jugador"); ask(w, m, "phone"); } continue; }
+    const inDay = Object.values(w.sg).filter((s: Any) => s.date === a.date && s.guest && w.guests[s.pid]).map((s: Any) => ({ id: s.pid, name: w.guests[s.pid].name, short: w.guests[s.pid].short }));
+    const p = findPeople(a.who, people(w.players)), c = p.length ? [] : findPeople(a.who, people(w.commons));
+    if (!p.length && findPeople(a.who, inDay).length) continue;                     // ese invitado ya está apuntado ese día
+    const ids = [...p.map((x) => "p:" + x), ...c.map((x) => "c:" + x)], name = niceName(a.who);
+    if (ids.length > 1) {                                                           // «Borja» y hay dos: no se apunta a nadie y se pregunta, una sola vez
+      say("duda: puede ser " + optionsOf(w, ids).map((x) => x.name).join(" o "));
+      if (!w.asked.some((q) => q.date === a.date && norm(q.name) === norm(name))) w.asked.push({ name, date: a.date, courseId: a.courseId, ids, at: m.at, sent: false, done: false });
+      continue;
     }
-    const cur = pid ? w.sg[a.date + "_" + pid] : null, person = a.date + "|" + (pid ?? norm(guest.name));
-    if (cur && isOther(cur.courseId)) { say("sin cambios: ya está en " + (w.courses[cur.courseId]?.name ?? cur.courseId)); continue; }
-    if (a.type === "drop") {
-      if (!cur) { w.dropped.add(person); continue; }
-      if (Object.values(w.games).some((g: Any) => g.date === a.date && g.status === "playing" && g.players?.includes(pid))) { say("duda: ya está en un partido generado, la baja se hace en la app"); continue; }
-      if (w.write) ok(await db.from("docs").delete().eq("col", "signups").eq("id", a.date + "_" + pid));
-      delete w.sg[a.date + "_" + pid]; w.dropped.add(person); say("baja"); continue;
-    }
-    if (cur) { if (a.booking && !cur.booking && !w.days[a.date]?.noBooking && (!cur.courseId || cur.courseId.startsWith("ph-"))) {
-        const data = { ...cur, booking: true }; if (w.write) ok(await db.from("docs").update({ data }).eq("col", "signups").eq("id", a.date + "_" + pid)); w.sg[a.date + "_" + pid!] = data; say("coge hora"); }
-      continue; }
-    if (d.list && w.dropped.has(person)) continue;                                  // se dio de baja y alguien ha copiado un listado antiguo
-    w.dropped.delete(person);
-    const by = me ?? "admin", now = Date.now();
-    if (guest) { pid = "g_" + now.toString(36) + Math.random().toString(36).slice(2, 6); const g = { ...guest, date: a.date, by, at: now, via: "whatsapp" };
-      if (w.write) ok(await db.from("docs").insert({ col: "guests", id: pid, data: g })); w.guests[pid] = g; }
-    const courseId = resolveCourse(a.courseId, a.date, listed(w) as Signup[]), canBook = !w.days[a.date]?.noBooking && (!courseId || courseId.startsWith("ph-"));
-    const data = { date: a.date, pid, booking: a.booking && canBook, courseId, shift: a.shift, at: now + res.length, by, via: "whatsapp", ...(guest ? { guest: true } : {}) };
-    if (w.write) ok(await db.rpc("wa_signup", { p_id: a.date + "_" + pid, p_data: data }));
-    w.sg[a.date + "_" + pid] = data; say(guest ? (guest.cg ? "alta, invitado común" : "alta, invitado con handicap pendiente") : "alta");
+    if (p.length === 1 && !w.nicks[p[0]] && isNick(a.who, people(w.players).find((x) => x.id === p[0])!)) w.nicks[p[0]] = name;   // en el listado sale como le llaman en el grupo
+    await enroll(w, a, ids.length ? target(w, ids[0]) : { guest: { name, hcp: null } }, me, !!d.list, say);   // desconocido: invitado con el handicap pendiente
   }
   return res.length ? { source, res } : null;
+}
+
+type Target = { pid?: string; guest?: Any };
+const optionsOf = (w: World, ids: string[]): Person[] => ids.map((id) => { const x = (id[0] === "p" ? w.players : w.commons)[id.slice(2)]; return { id, name: x?.name || "", short: x?.short }; }).filter((x) => x.name);
+const target = (w: World, id: string): Target => { if (id[0] === "p") return { pid: id.slice(2) }; const x = w.commons[id.slice(2)]; return { guest: { name: x.name, hcp: x.hcp ?? null, cg: id.slice(2), short: x.short } }; };
+function ask(w: World, m: Msg, why: string) {
+  w.notes.push({ quote: m.id_message, text: why === "phone" ? "No sé quién eres en la app y no te he apuntado ni borrado. Escribe tu nombre y el día, por ejemplo: «se apunta Diego el sábado»."
+    : "No me ha quedado claro y no he cambiado nada. Escribe el día, por ejemplo: «me apunto el sábado» o «se apunta Diego el sábado»." });
+}
+
+/** Alta o baja de una persona un día. */
+async function enroll(w: World, a: Action, t: Target, me: string | null, fromList: boolean, say: (t: string) => void) {
+  let pid = t.pid ?? null; const guest = t.guest, person = a.date + "|" + (pid ?? norm(guest.name)), cur = pid ? w.sg[a.date + "_" + pid] : null;
+  if (cur && isOther(cur.courseId)) return say("sin cambios: ya está en " + (w.courses[cur.courseId]?.name ?? cur.courseId));
+  if (a.type === "drop") {
+    if (!cur) { w.dropped.add(person); return; }
+    if (Object.values(w.games).some((g: Any) => g.date === a.date && g.status === "playing" && g.players?.includes(pid))) return say("duda: ya está en un partido generado, la baja se hace en la app");
+    if (w.write) ok(await db.from("docs").delete().eq("col", "signups").eq("id", a.date + "_" + pid));
+    delete w.sg[a.date + "_" + pid]; w.dropped.add(person); return say("baja");
+  }
+  for (const q of w.asked) if (q.date === a.date && q.ids.includes(pid ? "p:" + pid : "c:" + guest.cg)) q.done = true;   // ya se sabe quién era
+  if (cur) {
+    if (a.booking && !cur.booking && !w.days[a.date]?.noBooking && (!cur.courseId || cur.courseId.startsWith("ph-"))) {
+      const data = { ...cur, booking: true }; if (w.write) ok(await db.from("docs").update({ data }).eq("col", "signups").eq("id", a.date + "_" + pid)); w.sg[a.date + "_" + pid!] = data; say("coge hora"); }
+    return;
+  }
+  if (fromList && w.dropped.has(person)) return;                                    // se dio de baja y alguien ha copiado un listado antiguo
+  w.dropped.delete(person);
+  const by = me ?? "admin", now = Date.now();
+  if (guest) { pid = "g_" + now.toString(36) + Math.random().toString(36).slice(2, 6); const g = { ...guest, date: a.date, by, at: now, via: "whatsapp" };
+    if (w.write) ok(await db.from("docs").insert({ col: "guests", id: pid, data: g })); w.guests[pid] = g; }
+  const courseId = resolveCourse(a.courseId, a.date, listed(w) as Signup[]), canBook = !w.days[a.date]?.noBooking && (!courseId || courseId.startsWith("ph-"));
+  const last = Math.max(0, ...listed(w).filter((s) => s.date === a.date).map((s) => Number(s.at) || 0));                 // detrás de los que ya estaban, en el orden del mensaje
+  const data = { date: a.date, pid, booking: a.booking && canBook, courseId, shift: a.shift, at: Math.max(now, last + 1), by, via: "whatsapp", ...(guest ? { guest: true } : {}) };
+  if (w.write) ok(await db.rpc("wa_signup", { p_id: a.date + "_" + pid, p_data: data }));
+  w.sg[a.date + "_" + pid] = data; say(guest ? (guest.cg ? "alta, invitado común" : "alta, invitado con handicap pendiente") : "alta");
+}
+
+/** Respuesta a una pregunta «¿Qué Borja…?» de las últimas 24 horas. null si el mensaje no responde a ninguna. */
+async function answer(m: Msg, me: string | null, w: World): Promise<Any> {
+  const at = Date.parse(m.at), said = madridDay(at), res: string[] = [];
+  if (m.text.length > 60 || parseList(m.text, said)) return null;
+  const { days, rest } = takeDays(norm(m.text), said), self = /^(?:soy )?yo(?: mismo)?$/.test(rest);
+  for (const q of w.asked.filter((x) => x.sent && !x.done && x.date >= w.today && at > Date.parse(x.at) && at - Date.parse(x.at) < 864e5 && (!days.length || days.includes(x.date)))) {
+    const id = self ? q.ids.find((x) => x === "p:" + me) : pickAnswer(rest, q.name, optionsOf(w, q.ids)); if (!id) continue;
+    if (id[0] === "p" && !self) { const n = labels(optionsOf(w, q.ids))[q.ids.indexOf(id)]; w.nicks[id.slice(2)] ??= n; }
+    await enroll(w, { type: "signup", who: q.name, date: q.date, courseId: q.courseId, shift: null, booking: false }, target(w, id), me, false, (t) => res.push(`${q.date} ${q.name} = ${optionsOf(w, [id])[0].name}: ${t}`));
+    q.done = true;
+  }
+  return res.length ? { source: "respuesta", res } : null;
 }
 
 const setCfg = async (key: string, value: string) => ok(await db.from("wa_config").upsert({ key, value }));
@@ -135,7 +168,7 @@ async function tick(force = false): Promise<Any> {
     const [players, courses, games, days, commons, guests, sg, phones, recent] = await Promise.all([docs("players"), docs("courses"), docs("games"), docs("days"), docs("commons"), docs("guests"), docs("signups"),
       db.from("wa_phones").select("phone,pid").then(ok), db.from("wa_recent").select("*").order("at").order("id_message").then(ok)]) as Any[];
     const future = (o: string[]) => o.filter((k) => k.slice(0, 10) >= today);
-    const w: World = { today, players, courses, games, days, commons, guests, sg, phones: Object.fromEntries(phones.map((p: Any) => [p.phone, p.pid])), recent, dropped: new Set(future(parse(cfg.dropped, []))), write };
+    const w: World = { today, players, courses, games, days, commons, guests, sg, phones: Object.fromEntries(phones.map((p: Any) => [p.phone, p.pid])), recent, dropped: new Set(future(parse(cfg.dropped, []))), nicks: parse(cfg.nicks, {}), asked: parse(cfg.asked, []).filter((q: Asked) => q.date >= today), notes: [], write };
     const now = new Set(listed(w).map((s) => keyOf(w, s)));
     for (const k of future(parse(cfg.snapshot, []))) if (!now.has(k)) w.dropped.add(k);     // estaba en el listado anterior y le han dado de baja en la app
     for (const k of now) w.dropped.delete(k);
@@ -144,11 +177,17 @@ async function tick(force = false): Promise<Any> {
       if (r) ok(await db.from("wa_log").upsert({ id_message: m.id_message, at: m.at, phone: m.phone, name: m.name, text: m.text, source: r.source, result: { ...r, mode: cfg.mode } }));
       ok(await db.from("wa_recent").update({ processed: true }).eq("id_message", m.id_message));
     }
-    const rows = listed(w).map((s) => ({ date: s.date, courseId: courses[s.courseId] ? s.courseId : null, at: s.at || 0, name: (w.guests[s.pid] ? w.guests[s.pid].short || w.guests[s.pid].name : players[s.pid].short || players[s.pid].name).trim() }));
+    const rows = listed(w).map((s) => ({ date: s.date, courseId: courses[s.courseId] ? s.courseId : null, at: s.at || 0, key: keyOf(w, s), name: (w.guests[s.pid] ? w.guests[s.pid].short || w.guests[s.pid].name : w.nicks[s.pid] || players[s.pid].short || players[s.pid].name).trim() }));
     const { text, sig } = buildList(rows, today, (id) => courses[id].name), diff = changed(parse(cfg.last_sent, {}), sig, today);
-    await setCfg("preview", text);
-    if (!write) return { mode: cfg.mode, text, changed: diff };
+    const pend = w.asked.filter((q) => !q.sent && !q.done), questions = [...new Set(pend.map((q) => norm(q.name)))].map((n) => { const qs = pend.filter((q) => norm(q.name) === n);
+      return { qs, text: question(qs[0].name, qs.map((q) => q.date), labels(optionsOf(w, qs[0].ids)), today) }; });
+    await setCfg("preview", [...questions.map((q) => q.text), ...w.notes.map((n) => n.text), text].join("\n\n"));
+    if (!write) return { mode: cfg.mode, text, changed: diff, questions: questions.map((q) => q.text) };
+    await setCfg("nicks", JSON.stringify(w.nicks)); await setCfg("asked", JSON.stringify(w.asked));
     await setCfg("dropped", JSON.stringify([...w.dropped])); await setCfg("snapshot", JSON.stringify(listed(w).map((s) => keyOf(w, s))));
+    for (const q of questions) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: q.text });
+      for (const x of q.qs) { x.sent = true; x.at = new Date().toISOString(); } await setCfg("asked", JSON.stringify(w.asked)); }
+    for (const n of w.notes) await green(cfg, "sendMessage", { chatId: cfg.group_id, message: n.text, quotedMessageId: n.quote }).catch((e) => console.error(String(e.message)));
     if (!force && (!diff || !text)) return { sent: false, text };
     await green(cfg, "sendMessage", { chatId: cfg.group_id, message: text || "No hay nadie apuntado.", linkPreview: false });
     await setCfg("last_sent", JSON.stringify(sig));                                 // si el envío falla se reintenta en la siguiente pasada

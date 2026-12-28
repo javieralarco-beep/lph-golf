@@ -100,6 +100,23 @@ export function findPeople(who: string, people: Person[]): string[] {
       if (k < 0) return false; pool.splice(k, 1); return true; });
   }).map((p) => p.id);
 }
+/** ¿El nombre escrito son trozos del nombre real («Borja E»), sin erratas? Entonces sirve para llamarle así en el listado. */
+export const isNick = (who: string, p: Person) => { const ws = [...norm(p.name).split(" "), ...norm(p.short || "").split(" ")]; return norm(who).split(" ").every((x) => ws.some((w) => w.startsWith(x))); };
+/** Cómo distinguir a los que se llaman igual: «Borja E», «Borja R»; si coincide la inicial, nombre completo. */
+export function labels(people: Person[]): string[] {
+  const l = people.map((p) => { const [first, ...rest] = p.name.trim().split(/\s+/), sur = rest.find((w) => !LINK.test(norm(w))); return sur ? `${first} ${sur[0].toUpperCase()}` : p.name; });
+  return l.map((x, i) => l.filter((y) => norm(y) === norm(x)).length > 1 ? people[i].name : x);
+}
+/** Respuesta a «¿qué Borja?»: «E», «Borja E», «el de la Rosa»… Devuelve el id si solo encaja uno. */
+export function pickAnswer(text: string, name: string, options: Person[]): string | null {
+  const t = norm(text).replace(/^(?:(?:es|soy|era|el|la|me refiero a|a) )+/, ""); if (!t || t.split(" ").length > 4) return null;
+  for (const q of [t, norm(name) + " " + t]) { const f = findPeople(q, options); if (f.length === 1) return f[0]; }
+  return null;
+}
+const dayName = (date: string, today: string) => { const d = new Date(date + "T12:00:00Z"), wd = WD_ES[d.getUTCDay()]; return date > addDays(today, 6) ? `${wd} ${d.getUTCDate()} de ${MON[d.getUTCMonth()]}` : wd; };
+const join = (a: string[], last: string) => a.length > 1 ? a.slice(0, -1).join(", ") + ` ${last} ` + a[a.length - 1] : a[0] ?? "";
+export const question = (name: string, dates: string[], options: string[], today: string) => `¿Qué ${name} se apunta ${join([...dates].sort().map((d) => "el " + dayName(d, today)), "y")}? ¿${join(options, "o")}?`;
+
 /** «pepe garcia» → «Pepe Garcia», respetando mayúsculas ya puestas. */
 export const niceName = (s: string) => s.split(" ").map((w) => LINK.test(w.toLowerCase()) ? w : w.charAt(0).toLocaleUpperCase("es") + w.slice(1)).join(" ");
 
@@ -167,17 +184,17 @@ export function resolveCourse(want: string | null, date: string, signups: Signup
   return s.length === 1 ? s[0] : null;
 }
 
-export type Row = { date: string; courseId: string | null; name: string; at: number };
+export type Row = { date: string; courseId: string | null; name: string; key: string; at: number };
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** Listado para el grupo. sig: contenido por día, para saber si ha cambiado algo. */
 export function buildList(rows: Row[], today: string, courseName: (id: string) => string): { text: string; sig: Record<string, string> } {
   const out: string[] = [], sig: Record<string, string> = {};
   for (const date of [...new Set(rows.filter((r) => r.date >= today).map((r) => r.date))].sort()) {
     const day = rows.filter((r) => r.date === date).sort((a, b) => a.at - b.at), cs = [...new Set(day.map((r) => r.courseId))].sort((a, b) => (a ? 0 : 1) - (b ? 0 : 1) || String(a).localeCompare(String(b)));
-    const dt = new Date(date + "T12:00:00Z"), wd = cap(WD_ES[dt.getUTCDay()]), h = date > addDays(today, 6) ? `${wd} ${dt.getUTCDate()} de ${MON[dt.getUTCMonth()]}` : wd;
-    for (const c of cs) { const names = day.filter((r) => r.courseId === c).map((r) => r.name);
+    const h = cap(dayName(date, today));
+    for (const c of cs) { const g = day.filter((r) => r.courseId === c), names = g.map((r) => r.name);
       out.push([h + (cs.length > 1 && c ? " · " + courseName(c).replace(/^(RC|Real Club( de Golf)?) /, "").replace(" · ", " ") : ""), ...names].join("\n"));
-      sig[date] = (sig[date] ? sig[date] + "|" : "") + (cs.length > 1 ? c + ":" : "") + names.join(","); }
+      sig[date] = (sig[date] ? sig[date] + "|" : "") + (cs.length > 1 ? c + ":" : "") + g.map((r) => r.key).join(","); }
   }
   return { text: out.join("\n\n"), sig };
 }

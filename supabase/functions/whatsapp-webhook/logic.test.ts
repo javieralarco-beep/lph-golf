@@ -1,4 +1,4 @@
-import { buildList, changed, checkActions, type Ctx, findPeople, isCommand, madridDay, norm, parseList, parseRules, resolveCourse, takeDays, unclearIntent } from "./logic.ts";
+import { buildList, changed, checkActions, type Ctx, findPeople, isCommand, isNick, labels, pickAnswer, question, madridDay, norm, parseList, parseRules, resolveCourse, takeDays, unclearIntent } from "./logic.ts";
 const eq = (a: unknown, b: unknown, m: string) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(`${m}: ${x} ≠ ${y}`); };
 const T = "2026-12-28";                                                    // lunes
 const su = (pid: string, date: string, courseId: string | null = "ph-abajo") => ({ pid, date, courseId, booking: false });
@@ -67,8 +67,15 @@ Deno.test("nombres", () => {
   eq(["Diego", "vega", "Borja E", "Borja de la Rosa", "Dornelas", "Fernando V", "Vicuña", "Vilavechia", "Emanuele", "Swinazo"].map(f), ["diego", "vega", "borjae", "borjar", "dorn", "vic", "vic", "villa", "ema", "borjae"], "encajan");
   eq([f("Borja"), f("Jorge"), f("Diego López"), f("Pepe"), f("Jo")], ["borjae,borjar", "vega,villa", "", "", ""], "ambiguos o desconocidos");
 });
+Deno.test("preguntar cuál es", () => {
+  const B = [["e", "Borja Espinosa dl Monteros", "Swinazo"], ["r", "Borja de la Rosa", "BdlR"]].map(([id, name, short]) => ({ id, name, short }));
+  eq(labels(B), ["Borja E", "Borja R"], "iniciales"); eq(labels([{ id: "a", name: "Jorge Vega" }, { id: "b", name: "Jorge Villavecchia" }]), ["Jorge Vega", "Jorge Villavecchia"], "misma inicial");
+  eq(question("Borja", ["2027-01-03", "2027-01-02"], labels(B), T), "¿Qué Borja se apunta el sábado y el domingo? ¿Borja E o Borja R?", "pregunta");
+  eq(["E", "Borja E", "el de la Rosa", "es Espinosa", "Swinazo", "Borja", "jajaja", "vale", "sí", "no", "los dos"].map((t) => pickAnswer(t, "Borja", B)), ["e", "e", "r", "e", "e", null, null, null, null, null, null], "respuestas");
+  eq([isNick("Borja E", B[0]), isNick("Borja Espinoza", B[0])], [true, false], "apodo sin erratas");
+});
 Deno.test("listado de salida", () => {
-  const rows = [["2027-01-02", "Diego", 1], ["2027-01-02", "Vega", 2], ["2027-01-03", "Javier", 3], ["2027-01-09", "Villa", 4]].map(([date, name, at]) => ({ date: String(date), name: String(name), at: Number(at), courseId: null }));
+  const rows = [["2027-01-02", "Diego", 1], ["2027-01-02", "Vega", 2], ["2027-01-03", "Javier", 3], ["2027-01-09", "Villa", 4]].map(([date, name, at]) => ({ date: String(date), name: String(name), key: String(name), at: Number(at), courseId: null }));
   const b = buildList(rows, T, String);
   eq(b.text, "Sábado\nDiego\nVega\n\nDomingo\nJavier\n\nSábado 9 de enero\nVilla", "texto");
   eq(parseList(b.text, T)!.map((a) => a.date + a.who), rows.map((r) => r.date + r.name), "se vuelve a leer igual");
