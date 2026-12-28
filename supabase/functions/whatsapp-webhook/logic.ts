@@ -1,7 +1,8 @@
 // Lógica pura del bot de WhatsApp (sin red ni base de datos): se prueba con logic.test.ts
 export type Signup = { pid: string; date: string; courseId: string | null; booking: boolean; guest?: boolean };
-export type Action = { type: "signup" | "drop"; pid: string; date: string; courseId: string | null; shift: "m" | "t" | null; booking: boolean };
-export type Decision = { kind: "act"; actions: Action[] } | { kind: "ask"; why: string } | { kind: "ignore" } | { kind: "claude" };
+/** who: nombre tal como lo escriben, o null si es quien escribe. */
+export type Action = { type: "signup" | "drop"; who: string | null; date: string; courseId: string | null; shift: "m" | "t" | null; booking: boolean };
+export type Decision = { kind: "act"; actions: Action[]; list?: boolean } | { kind: "ask"; why: string } | { kind: "ignore" } | { kind: "claude" };
 export type Ctx = { me: string | null; today: string; signups: Signup[]; recentDays: string[] };   // recentDays: días de los que se ha hablado hace poco
 
 export const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9+/ ]+/g, " ").replace(/\s+/g, " ").trim();
@@ -10,7 +11,9 @@ const madrid = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Madrid", yea
 export const madridDay = (ms: number) => madrid.format(new Date(ms));
 
 const WD = ["domingo", "lunes", "martes", "miercoles", "jueves", "viernes", "sabado"];
+const WD_ES = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
 const MON = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+export const isOther = (id: string | null) => id === "valderrama" || id === "sotogrande";   // estos partidos van por otro lado: ni se apunta desde el chat ni sale en el listado
 const COURSES: [RegExp, string][] = [
   [/\b(?:(?:en|a) )?(?:puerta de hierro |ph )?(?:arriba|ph arriba)\b/, "ph-arriba"], [/\b(?:(?:en|a) )?(?:puerta de hierro |ph )?(?:abajo|ph abajo)\b/, "ph-abajo"],
   [/\b(?:(?:en|a) )?(?:la )?moraleja ([1-4])\b/, "moraleja-"], [/\b(?:(?:en|a) )?valderrama\b/, "valderrama"], [/\b(?:(?:en|a) )?sotogrande\b/, "sotogrande"],
@@ -41,20 +44,95 @@ const STRONG = /\b((?:yo )?me apunto|apuntadme|apuntame|contad conmigo|cuenta co
 const WEAK = /(^| )(yo voy|voy|yo juego|juego|yo|\+ ?1|me sumo|presente)(?= |$)/;
 const BOOK = /\b(?:y )?(?:yo )?(?:cojo|voy a coger|pongo) (?:la )?hora\b/;
 const FILL = /\b(yo|tambien|gracias|por favor|porfa|al|a|el|en|para|y|ok|vale|hola|buenas|buenos dias|buenas tardes|chicos|señores|partido|golf|lista|la|del|de|si|ahi|abrazos?|un|saludos)\b/g;
+const NOTNAME = /\b(hora|campo|falta\w*|libres?|plazas?|nadie|quien|jugamos|jugar|partidos?|gracias|salidas?|listas?|listado|apunta\w*|hola|buen[oa]s|cen\w*|comida|comer|copas?|clase|torneo|viaje|app|lluvia|llueve|creo|igual|duda|seguro|no|yo|la|el|los|las|un|una|que|con|para|hoy|manana|todos|ok|vale|perfecto|genial)\b/;
+const words = (s: string) => s.match(/[\p{L}\p{M}´'’]+/gu) ?? [];
+
+/** Una línea de un listado → nombre limpio, o null si no parece un nombre. */
+export function cleanName(line: string): string | null {
+  if (line.includes("?")) return null;
+  const s = line.replace(/\([^)]*\)/g, " ").replace(/^\s*\d{1,2}\s*[.)ºª-]*\s*/, "").replace(/[^\p{L}\p{M}´'’\-\d:. ]+/gu, " ").replace(/^[-. ]+|[-. ]+$/g, "").replace(/\s+/g, " ").trim();
+  if (/[\d:]/.test(s) || s.length < 2 || s.length > 40 || words(s).length > 5 || NOTNAME.test(norm(s))) return null;
+  return s;
+}
+const splitNames = (s: string) => s.split(/,|\/|\+|;| y | e (?=[iI])/).map((x) => x.trim()).filter(Boolean);
+/** Quita los campos de un texto normalizado. */
+function takeCourse(s: string): { courseId: string | null; n: number; rest: string } {
+  let courseId: string | null = null, n = 0;
+  for (const [re, id] of COURSES) s = s.replace(re, (_m, k) => { n++; courseId = id === "moraleja-" ? id + k : id; return " "; });
+  return { courseId, n, rest: s.replace(/\s+/g, " ").trim() };
+}
+function header(line: string, today: string) {
+  const t = norm(line), d = takeDays(t, today); if (d.days.length !== 1) return null;
+  const c = takeCourse(d.rest);
+  return c.n <= 1 && !c.rest.replace(FILL, " ").trim() ? { date: d.days[0], courseId: c.courseId, bare: !/\d|hoy|manana/.test(t) } : null;
+}
+/** Listado del grupo: un día y debajo los nombres. null si el mensaje no tiene esa forma. */
+export function parseList(raw: string, today: string): Action[] | null {
+  const blocks: { date: string; courseId: string | null; bare: boolean; names: string[] }[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    const colon = line.indexOf(":"), h = header(line, today) ?? (colon > 0 ? header(line.slice(0, colon), today) : null);
+    if (h) { blocks.push({ ...h, names: colon > 0 ? splitNames(line.slice(colon + 1)) : [] }); continue; }
+    if (blocks.length) blocks[blocks.length - 1].names.push(...splitNames(line));
+  }
+  if (!blocks.some((b) => b.names.length)) return null;
+  // «Sábado … Domingo …» copiado un domingo: ese sábado ya pasó, no es el de la semana que viene
+  return blocks.filter((b, i) => !(b.bare && blocks.slice(i + 1).some((x) => x.bare && x.date < b.date)))
+    .flatMap((b) => b.names.map(cleanName).filter((n): n is string => !!n).map((who) => ({ type: "signup" as const, who, date: b.date, courseId: b.courseId, shift: null, booking: false })));
+}
+
+/** «envíalo a la app», «manda el listado»… en una línea suelta: pasar lo del chat a la app y mandar el listado ya. */
+const CMD = /^(?:por favor )?(?:envia\w*|manda\w*|pasa\w*)(?: (?:el listado|la lista|todo))?(?: (?:a la app|al chat|al grupo))?(?: (?:por favor|porfa|gracias))?$/;
+export const isCommand = (line: string) => { const t = norm(line); return CMD.test(t) && /\b(app|listado|lista)\b/.test(t); };
+
+export type Person = { id: string; name: string; short?: string };
+const lev = (a: string, b: string) => { let p = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) { const q = [i]; for (let j = 1; j <= b.length; j++) q[j] = Math.min(q[j - 1] + 1, p[j] + 1, p[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1)); p = q; } return p[b.length]; };
+const LINK = /^(de|del|la|los|las|dl|y)$/;
+/** Personas que encajan con un nombre escrito a mano: «Borja E», «Vega», «dornelas»… */
+export function findPeople(who: string, people: Person[]): string[] {
+  const q = norm(who), exact = people.filter((p) => norm(p.short || "") === q || norm(p.name) === q);
+  if (exact.length) return exact.map((p) => p.id);
+  const qs = q.split(" ").filter((w) => !LINK.test(w)); if (!qs.length) return [];
+  return people.filter((p) => {
+    const ws = norm(p.name).split(" "), pool = [...ws, ...ws.slice(1).map((w, i) => ws[i] + w), ...norm(p.short || "").split(" ").filter((w) => w.length > 2)].filter((w) => w && !LINK.test(w));
+    return qs.every((x, i) => { const k = pool.findIndex((w) => (w.startsWith(x) && (x.length >= 3 || (i > 0 && x.length >= 1))) || (x.length >= 6 && lev(x, w) <= (x.length >= 9 ? 2 : 1)));
+      if (k < 0) return false; pool.splice(k, 1); return true; });
+  }).map((p) => p.id);
+}
+/** «pepe garcia» → «Pepe Garcia», respetando mayúsculas ya puestas. */
+export const niceName = (s: string) => s.split(" ").map((w) => LINK.test(w.toLowerCase()) ? w : w.charAt(0).toLocaleUpperCase("es") + w.slice(1)).join(" ");
+
+const OTHERS = /^(?:tambien )?(?:se apuntan?|apuntad? a|apuntar a|apunto a|apuntadme a|apuntame a) (.+)$/, OTHERS2 = /^(.+?) (?:tambien )?se apuntan?(?: tambien)?$/;
+function parseOthers(raw: string, s: string): string[] | null {                // s: texto normalizado, ya sin día, campo ni turno
+  const m = OTHERS.exec(s) ?? OTHERS2.exec(s); if (!m) return null;
+  const orig = new Map(words(raw).map((w) => [norm(w), w]));                      // recupera tildes y mayúsculas
+  const names = m[1].replace(/\b(por favor|gracias|tambien|porfa)\b/g, " ").split(/ y (?:a )?| a /).map((n) => n.trim().replace(/^a /, "")).filter(Boolean)
+    .map((n) => cleanName(n.split(" ").map((w) => orig.get(w) ?? w).join(" ")));
+  return names.length && names.every(Boolean) ? names as string[] : null;
+}
 /** Filtro previo: solo estos mensajes pueden llegar a Claude. */
 const MAYBE = /\b(apunt\w*|borr\w*|desapunt\w*|baja|quit\w*|juego|jugar|juega\w*|jugamos|voy|vamos|vais|cont\w* conmigo|me sumo|sumo|me caigo|me bajo|no puedo|no voy|no llego|me uno|dentro|fuera|presente|plaza|hueco|coger hora|cojo hora|partido)\b|\+ ?\d/;
 
 export function parseRules(raw: string, c: Ctx): Decision {
   const t = norm(raw);
-  if (!t || raw.length > 700) return { kind: "ignore" };
+  if (!t || raw.length > 1500) return { kind: "ignore" };
+  const list = parseList(raw, c.today);
+  if (list) { const a = list.filter((x) => !isOther(x.courseId)); return a.length ? { kind: "act", actions: a, list: true } : { kind: "ignore" }; }
+  if (raw.length > 700) return { kind: "ignore" };
   const maybe: Decision = MAYBE.test(t) ? { kind: "claude" } : { kind: "ignore" };
   if (raw.includes("?") || NO.test(t)) return maybe;
   let shift: "m" | "t" | null = null;
   let s = t.replace(/\b(?:por la (manana|tarde)|de (tarde))\b/g, (_m, x, y) => { shift = (x || y) === "tarde" ? "t" : "m"; return " "; }).replace(/\s+/g, " ").trim();
   const dd = takeDays(s, c.today); s = dd.rest;
-  let courseId: string | null = null, nCourses = 0;
-  for (const [re, id] of COURSES) s = s.replace(re, (_m, n) => { nCourses++; courseId = id === "moraleja-" ? id + n : id; return " "; });
+  const tc = takeCourse(s), courseId = tc.courseId, nCourses = tc.n; s = tc.rest;
+  if (isOther(courseId)) return { kind: "ignore" };
   const booking = BOOK.test(s); s = s.replace(BOOK, " ");
+  const open = [...new Set(c.signups.filter((x) => x.date >= c.today).map((x) => x.date))];
+  const only = open.length === 1 && c.recentDays.every((d) => d === open[0]) ? open : [];           // sin decir el día: solo si no hay otro posible
+  const others = STRONG.test(s) && !/^apuntad?me a /.test(s) ? null : parseOthers(raw, s);
+  if (others && nCourses <= 1) { const days = dd.days.length ? dd.days : only;
+    return days.length ? { kind: "act", actions: days.flatMap((date) => others.map((who) => ({ type: "signup" as const, who, date, courseId, shift, booking }))) } : { kind: "claude" }; }
   const drop = DROP.test(s), strong = STRONG.test(s), weak = !drop && !strong && WEAK.test(s);
   if (Number(drop) + Number(strong) + Number(weak) !== 1) return maybe;
   s = s.replace(drop ? DROP : strong ? STRONG : WEAK, " ").replace(FILL, " ").trim();
@@ -63,30 +141,47 @@ export function parseRules(raw: string, c: Ctx): Decision {
   let days = dd.days;
   if (!days.length) {
     const mine = [...new Set(c.signups.filter((x) => x.pid === c.me && x.date >= c.today).map((x) => x.date))];
-    const open = [...new Set(c.signups.filter((x) => x.date >= c.today).map((x) => x.date))];
     if (drop && mine.length === 1 && c.recentDays.every((d) => d === mine[0])) days = mine;
-    else if (strong && open.length === 1 && c.recentDays.every((d) => d === open[0])) days = open;
+    else if (strong && only.length) days = only;
     else return { kind: "claude" };
   }
-  return { kind: "act", actions: days.map((date) => ({ type: drop ? "drop" : "signup", pid: c.me!, date, courseId, shift, booking })) };
+  return { kind: "act", actions: days.map((date) => ({ type: drop ? "drop" : "signup", who: null, date, courseId, shift, booking })) };
 }
 
-/** Quiere apuntarse o borrarse pero las reglas no saben qué hacer (sin Claude): se le pide que lo diga con el día. */
+/** Quiere apuntar o borrar a alguien pero las reglas no saben qué hacer (sin Claude): queda anotado como duda. */
 export function unclearIntent(raw: string): boolean {
   const t = norm(raw);
-  return raw.length <= 200 && !raw.includes("?") && (STRONG.test(t) || DROP.test(t)) && !/\b(no|cen\w*|com(?:ida|er|emos)|copas?|padel|viaje|chat|grupo)\b/.test(t);
+  return raw.length <= 200 && !raw.includes("?") && (STRONG.test(t) || DROP.test(t) || /\bse apuntan?\b/.test(t)) && !/\b(no|cen\w*|com(?:ida|er|emos)|copas?|padel|viaje|chat|grupo)\b/.test(t);
 }
 
-/** Comprueba lo que propone Claude: solo datos que existen, y bajas únicamente de quien escribe. */
-export function checkActions(a: Action[], me: string, today: string, pids: Set<string>, courses: Set<string>): boolean {
-  return a.length > 0 && a.length <= 4 && a.every((x) => (x.type === "signup" || x.pid === me) && pids.has(x.pid) &&
-    /^\d{4}-\d{2}-\d{2}$/.test(x.date) && x.date >= today && x.date <= addDays(today, 60) && (x.courseId === null || courses.has(x.courseId)));
+/** Comprueba lo que propone Claude: fechas y campos posibles, y bajas únicamente de quien escribe. */
+export function checkActions(a: Action[], today: string, courses: Set<string>): boolean {
+  return a.length > 0 && a.length <= 8 && a.every((x) => (x.type === "signup" ? x.who === null || !!cleanName(x.who) : x.who === null) &&
+    /^\d{4}-\d{2}-\d{2}$/.test(x.date) && x.date >= today && x.date <= addDays(today, 60) && (x.courseId === null || (courses.has(x.courseId) && !isOther(x.courseId))));
 }
 
-/** Campo: el que dice; si no, el de los demás apuntados ese día cuando es único. undefined = hay varios y hay que preguntar. */
-export function resolveCourse(want: string | null, date: string, signups: Signup[]): string | null | undefined {
+/** Campo: el que dice; si no, el de los demás apuntados ese día cuando es único; si no, sin asignar. */
+export function resolveCourse(want: string | null, date: string, signups: Signup[]): string | null {
   if (want) return want;
-  const s = [...new Set(signups.filter((x) => x.date === date).map((x) => x.courseId).filter(Boolean))];
-  return s.length > 1 ? undefined : (s[0] ?? null);
+  const s = [...new Set(signups.filter((x) => x.date === date).map((x) => x.courseId))];
+  return s.length === 1 ? s[0] : null;
+}
+
+export type Row = { date: string; courseId: string | null; name: string; at: number };
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+/** Listado para el grupo. sig: contenido por día, para saber si ha cambiado algo. */
+export function buildList(rows: Row[], today: string, courseName: (id: string) => string): { text: string; sig: Record<string, string> } {
+  const out: string[] = [], sig: Record<string, string> = {};
+  for (const date of [...new Set(rows.filter((r) => r.date >= today).map((r) => r.date))].sort()) {
+    const day = rows.filter((r) => r.date === date).sort((a, b) => a.at - b.at), cs = [...new Set(day.map((r) => r.courseId))].sort((a, b) => (a ? 0 : 1) - (b ? 0 : 1) || String(a).localeCompare(String(b)));
+    const dt = new Date(date + "T12:00:00Z"), wd = cap(WD_ES[dt.getUTCDay()]), h = date > addDays(today, 6) ? `${wd} ${dt.getUTCDate()} de ${MON[dt.getUTCMonth()]}` : wd;
+    for (const c of cs) { const names = day.filter((r) => r.courseId === c).map((r) => r.name);
+      out.push([h + (cs.length > 1 && c ? " · " + courseName(c).replace(/^(RC|Real Club( de Golf)?) /, "").replace(" · ", " ") : ""), ...names].join("\n"));
+      sig[date] = (sig[date] ? sig[date] + "|" : "") + (cs.length > 1 ? c + ":" : "") + names.join(","); }
+  }
+  return { text: out.join("\n\n"), sig };
+}
+export function changed(prev: Record<string, string>, now: Record<string, string>, today: string): boolean {
+  return [...new Set([...Object.keys(prev), ...Object.keys(now)])].some((d) => d >= today && prev[d] !== now[d]);
 }
 export const phoneOf = (id: string) => /^(\d+)@c\.us$/.exec(id || "")?.[1] ?? null;

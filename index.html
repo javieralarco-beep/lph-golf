@@ -374,7 +374,8 @@ function sameCourses(name){                                                     
 }
 const courseOn = c => c && c.enabled !== false;                                     // campo habilitado para jugar                                          // partida en directo: de incógnito
 const canSee = g => !isLive(g) || g.players.includes(myPid()) || isAdmin();     // solo la ven sus jugadores (y el administrador)
-const playHcp = (p, dv) => S.guests[p] ? xr(Number(S.guests[p].hcp) || 0) : dv?.st[p]?.D;   // invitado: el handicap que se dio al apuntarlo
+const hcpPend = p => !!S.guests[p] && (S.guests[p].hcp == null || S.guests[p].hcp === "");   // invitado apuntado desde WhatsApp: falta su handicap
+const playHcp = (p, dv) => S.guests[p] ? (hcpPend(p) ? null : xr(Number(S.guests[p].hcp) || 0)) : dv?.st[p]?.D;   // invitado: el handicap que se dio al apuntarlo
 const curSeason = () => S.config?.currentSeason || null;
 const activeIds = () => Object.keys(S.players).filter(id => S.players[id].active !== false).sort((a,b)=>pname(a).localeCompare(pname(b),"es"));
 const teesOf = c => Array.isArray(c?.tees) ? c.tees.filter(t=>t && t.name && Number.isFinite(Number(t.cr)) && Number(t.slope) >= 55 && Number(t.slope) <= 155) : [];   // barras de caballeros: {name, cr, slope}
@@ -387,7 +388,7 @@ function parseTees(txt){ const out = [];
   return {tees:out}; }
 function slopeHcp(p, c, t){                                                       // hcp federación con slope: índice × slope/113 + (valor campo − par)
   const idx = S.guests[p] ? Number(S.guests[p].hcp) : Number(S.players[p]?.fed);
-  if (!t || !courseReady(c) || S.players[p]?.fed === "" || !Number.isFinite(idx)) return null;
+  if (!t || !courseReady(c) || hcpPend(p) || S.players[p]?.fed === "" || !Number.isFinite(idx)) return null;
   return xr(idx * t.slope / 113 + (t.cr - c.par.reduce((a,b)=>a+b,0)));
 }
 const SVGNS = "http://www.w3.org/2000/svg";
@@ -783,7 +784,8 @@ function viewDias(dv){
   const me = myPid(), today = todayStr(), out = [];
   if (me && dv?.st?.[me]?.D != null) out.push(h("div",{class:"hcp-top"}, h("span",{}, "Tu handicap LPH"), h("b",{}, fmtH(dv.st[me].D))));   // arriba del todo
   if (!me && !isAdmin()) out.push(card("¿Quién eres?", "Para apuntarte y meter resultados, elige antes tu nombre en la pestaña Perfil."));
-  if ((me || isAdmin()) && canWrite) out.push(h("button",{class:"btn big-cta", type:"button", onclick:()=>openSignupWizard()}, "Apuntarme"));
+  if ((me || isAdmin()) && canWrite) out.push(h("button",{class:"btn big-cta", type:"button", onclick:()=>openSignupWizard()}, "Apuntarme"),
+    h("button",{class:"btn ghost", type:"button", onclick:e=>sendWaList(e.currentTarget)}, "Mandar listado al WhatsApp"));
   const list = h("div",{class:"stack"});
   const dates = [...new Set(Object.values(S.signups).filter(s=>s.date >= today && (S.players[s.pid] || S.guests[s.pid])).map(s=>s.date))].sort();   // solo los días con apuntados
   for (const d of dates){
@@ -814,7 +816,7 @@ function viewDias(dv){
           return h("div",{style:"font-size:15px;font-weight:700;margin:2px 0 0;color:" + (k ? "var(--warn)" : "var(--good)")},
             need + (need === 1 ? " partido" : " partidos") + (sz ? " (" + sz.join(" + ") + ")" : "") + " · ponedores: " + have + " de " + need + (k ? " · falta" + (k === 1 ? " 1" : "n " + k) + " por coger hora" : " · hora cubierta")); })(),
         (()=>{ const pill = s => h("button",{type:"button", class:"apl", title:"Opciones", onclick: canWrite && (me || isAdmin()) ? ()=>signupMenu(s) : null},
-            (S.guests[s.pid] ? pname(s.pid) : short(s.pid)) + (s.booking && !noBook ? " (coge hora)" : "") + (s.movedFrom && s.shift && s.shift !== s.movedFrom ? " (pasa a la " + SHIFTS[s.shift] + ")" : ""));
+            (S.guests[s.pid] ? pname(s.pid) + (hcpPend(s.pid) ? " · falta hcp" : "") : short(s.pid)) + (s.booking && !noBook ? " (coge hora)" : "") + (s.movedFrom && s.shift && s.shift !== s.movedFrom ? " (pasa a la " + SHIFTS[s.shift] + ")" : ""));
           const byShift = list => !list.some(x=>x.shift) ? h("div",{class:"who-row"}, list.map(pill))        // ordenados: mañana, tarde y sin decidir
             : h("div",{class:"stack", style:"gap:4px"}, [["m","Mañana"],["t","Tarde"],[null,"Sin decidir"]].map(([k,l])=>{ const g = list.filter(x=>(x.shift || null) === k);
               return g.length ? h("div",{}, h("div",{style:"font-weight:700;font-size:14px;color:" + (k ? "var(--fg)" : "var(--warn)")}, l + " (" + g.length + ")"), h("div",{class:"who-row"}, g.map(pill))) : null; }));
@@ -894,6 +896,13 @@ async function doReorder(date, ids){                                            
   nums.sort((a,b)=>a-b);
   for (let i = 0; i < list.length; i++) if (list[i].order !== nums[i]) await db.doc("games/"+list[i].id).update({order: nums[i]});
 }
+async function sendWaList(btn){                                                    // lee lo pendiente del grupo de WhatsApp y manda el listado ya, sin esperar a la media hora
+  btn.disabled = true; btn.textContent = "Mandando…";
+  try { const {data, error} = await sb.functions.invoke("whatsapp-webhook", {body:{action:"list"}});
+    toast(error || data?.error ? "No se ha podido mandar el listado" : data?.sent ? "Listado mandado al grupo" : data?.busy ? "Se está mandando ahora mismo" : "El envío al grupo todavía no está activado"); }
+  catch(e){ toast("No se ha podido mandar el listado"); }
+  btn.disabled = false; btn.textContent = "Mandar listado al WhatsApp";
+}
 function pickDayCourse(d, ss, from){                                              // poner o cambiar el campo de los apuntados de un día
   const {close, show} = modal("dcourse");
   const cs = Object.entries(S.courses).filter(([,c])=>courseOn(c)).sort((a,b)=> (b[1].ranking?1:0)-(a[1].ranking?1:0) || a[1].name.localeCompare(b[1].name,"es"));
@@ -918,6 +927,9 @@ function signupMenu(s){                                                         
   const {close, show} = modal("smenu"), id = "signups/"+s.date+"_"+s.pid, g = !!S.guests[s.pid], pg = gameOfDay(s.date, s.pid);   // pg: ya está en un partido generado
   show(h("h3",{style:"margin:0 0 4px"}, pname(s.pid)), h("p",{class:"note", style:"margin:0 0 12px"}, fmtDay(s.date)),
     h("div",{class:"stack"},
+      hcpPend(s.pid) ? (()=>{ const hc = h("input",{id:"gp-hcp", type:"number", step:"0.1", inputmode:"decimal", placeholder:"12.4", style:"max-width:120px"});
+        return h("div",{class:"row", style:"align-items:flex-end;gap:8px"}, h("label",{for:"gp-hcp"}, "Falta su handicap", hc), h("button",{class:"btn", type:"button", onclick:()=>{ const v = Number(hc.value);
+          if (hc.value === "" || !Number.isFinite(v) || v < -10 || v > 54) return toast("Pon un handicap válido"); close(); write(()=>db.doc("guests/"+s.pid).update({hcp:v}), "Handicap guardado"); }}, "Guardar")); })() : null,
       !bookDay(s.date, s.courseId) ? null : h("button",{class:"btn ghost", type:"button", onclick:()=>{ close(); write(()=>db.doc(id).update({booking:!s.booking}), s.booking ? "Ya no coge hora" : "Coge hora"); }}, s.booking ? "Ya no cojo hora" : "Voy a coger hora"),
       h("div",{class:"row", style:"gap:6px;flex-wrap:wrap"}, h("span",{class:"note", style:"font-weight:700;align-self:center"}, "Turno:"),   // cambiar mañana / tarde
         [["m","Mañana"],["t","Tarde"],[null,"Sin decidir"]].map(([v,l])=>h("button",{class:"btn small" + ((s.shift || null) === v ? "" : " ghost"), type:"button", onclick:()=>{ close(); write(()=>db.doc(id).update({shift:v}), v ? "Turno: " + SHIFTS[v] : "Turno sin decidir"); }}, l))),
@@ -1182,7 +1194,7 @@ function openSignupWizard(pid0){
 const guestOpen = {};
 function guestUi(d, ss, listOnly){                                                            // apuntar invitados del día (cualquier jugador)
   const mine = ss.filter(s=>S.guests[s.pid]);
-  const list = mine.length ? h("div",{class:"stack", style:"gap:4px"}, mine.map(s=>h("div",{class:"spread"}, h("span",{}, pname(s.pid) + " · hcp " + fmtH(S.guests[s.pid].hcp)),
+  const list = mine.length ? h("div",{class:"stack", style:"gap:4px"}, mine.map(s=>h("div",{class:"spread"}, h("span",{}, pname(s.pid) + (hcpPend(s.pid) ? " · handicap pendiente" : " · hcp " + fmtH(S.guests[s.pid].hcp))),
     confirmBtn("Quitar", "ghost small", ()=>write(async ()=>{ await db.doc("signups/"+d+"_"+s.pid).delete(); await db.doc("guests/"+s.pid).delete(); }, "Invitado quitado"))))) : null;
   if (listOnly) return h("div",{class:"stack"}, list);
   if (!guestOpen[d]) return h("div",{class:"stack"}, list, h("div",{}, h("button",{class:"btn ghost small", type:"button", onclick:()=>{ guestOpen[d] = true; render(); }}, "Apuntar invitado")));
@@ -3517,7 +3529,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261227085407";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261228183000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("cedit") && !document.getElementById("gsetup") && !document.getElementById("sure") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open){ try { if (document.visibilityState !== "visible") sessionStorage.setItem("lph-bgreload", "1"); } catch {} location.reload(); } } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
