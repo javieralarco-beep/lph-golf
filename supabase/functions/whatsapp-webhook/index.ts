@@ -7,8 +7,8 @@ import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import Anthropic from "npm:@anthropic-ai/sdk@1.25.0";
 import { jsonSchemaOutputFormat } from "npm:@anthropic-ai/sdk@1.25.0/helpers/json-schema";
 import { type Action, addDays, buildList, changed, checkActions, commentDays, courseOfTimes, dayName, type Decision, findPeople, isCommand, isNick, isOther, join, labels, madridDay, matchCount, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, readResults, resolveCourse, type Signup, takeDays, type Tee, unclearIntent, yesNo } from "./logic.ts";
-import { lphHcps, xr } from "./hcp.ts";
-import { matchesPdf } from "./pdf.ts";
+import { closedDays, hcpTable, lphHcps, xr } from "./hcp.ts";
+import { hcpPdf, matchesPdf } from "./pdf.ts";
 
 const url = Deno.env.get("SUPABASE_URL")!;
 const db = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
@@ -29,8 +29,8 @@ async function green(cfg: Record<string, string>, method: string, body?: unknown
   return await r.json();
 }
 
-async function sendFile(cfg: Record<string, string>, file: Uint8Array<ArrayBuffer>, name: string, caption: string) {
-  const f = new FormData(); f.append("chatId", cfg.group_id); f.append("caption", caption); f.append("fileName", name); f.append("file", new Blob([file], { type: "application/pdf" }), name);
+async function sendFile(cfg: Record<string, string>, file: Uint8Array<ArrayBuffer>, name: string, caption: string, chatId = cfg.group_id) {
+  const f = new FormData(); f.append("chatId", chatId); f.append("caption", caption); f.append("fileName", name); f.append("file", new Blob([file], { type: "application/pdf" }), name);
   const r = await fetch(`${cfg.api_url}/waInstance${cfg.id_instance}/sendFileByUpload/${(Deno.env.get("GREENAPI_TOKEN") || "").trim()}`, { method: "POST", body: f, signal: AbortSignal.timeout(40_000) }).catch(() => { throw new Error("Green API no responde"); });
   if (!r.ok) throw new Error(`Green API sendFileByUpload: ${r.status}`);
 }
@@ -59,12 +59,12 @@ async function askClaude(input: unknown): Promise<{ intent: string; actions: Act
   return JSON.parse(r.content.filter((b: Any) => b.type === "text").map((b: Any) => b.text).join(""));
 }
 
-type Msg = { id_message: string; at: string; phone: string | null; name: string; text: string; quoted?: string | null };
+type Msg = { id_message: string; at: string; phone: string | null; name: string; text: string; quoted?: string | null; chat?: string | null };
 /** Sorteo de un día y campo. wait: aún faltan jugadores para las horas que hay; open: preguntado en el grupo; drawn: hecho, falta mandar el PDF. loose: apuntados después por los que ya se preguntó. */
 type Draw = { date: string; courseId: string | null; state: "wait" | "open" | "drawn" | "done" | "no"; at: string; msg?: string; loose?: string };
 /** Nombre con varios candidatos ese día. ids: p:jugador o c:invitado común. */
 type Asked = { name: string; date: string; courseId: string | null; ids: string[]; at: string; sent: boolean; done: boolean };
-type World = { today: string; players: Record<string, Any>; courses: Record<string, Any>; games: Record<string, Any>; days: Record<string, Any>; commons: Record<string, Any>; guests: Record<string, Any>; sg: Record<string, Any>; phones: Record<string, string>; recent: Msg[]; dropped: Set<string>; nicks: Record<string, string>; asked: Asked[]; notes: { text: string; quote: string }[]; comments: Record<string, Any>; seen: Set<string>; draws: Draw[]; teeAsk: { times: string[]; at: string; msg?: string } | null; write: boolean };
+type World = { today: string; players: Record<string, Any>; courses: Record<string, Any>; games: Record<string, Any>; days: Record<string, Any>; commons: Record<string, Any>; guests: Record<string, Any>; sg: Record<string, Any>; phones: Record<string, string>; recent: Msg[]; dropped: Set<string>; nicks: Record<string, string>; asked: Asked[]; notes: { text: string; quote: string; chat?: string | null }[]; comments: Record<string, Any>; seen: Set<string>; draws: Draw[]; teeAsk: { times: string[]; at: string; msg?: string } | null; write: boolean };
 const people = (m: Record<string, Any>): Person[] => Object.entries(m).filter(([, x]) => x.active !== false).map(([id, x]) => ({ id, name: x.name || "", short: x.short }));
 /** Persona y día, igual para jugadores e invitados (el id de un invitado cambia cada día). */
 const keyOf = (w: World, s: Any) => s.date + "|" + (s.guest ? norm(w.guests[s.pid]?.name ?? s.pid) : s.pid);
@@ -201,7 +201,7 @@ async function results(m: Msg, me: string | null, w: World, before: Msg[]): Prom
   const isPlayer = (who: string) => findPeople(who, people(w.players)).length === 1, notes: string[] = [], res: string[] = [];
   if (!date) {
     if (r.rows.length < 2 || !r.rows.every((x) => findPeople(x.who, people(w.players)).length)) return null;
-    const text = "No he metido los resultados: esos jugadores no tienen partido ese día en la app."; w.notes.push({ quote: m.id_message, text }); return { source: "resultados", duda: text };
+    const text = "No he metido los resultados: esos jugadores no tienen partido ese día en la app."; w.notes.push({ quote: m.id_message, chat: m.chat, text }); return { source: "resultados", duda: text };
   }
   const found = r.rows.map((x) => find(x.who, date)), sure = found.filter((f) => f.length === 1).map((f) => f[0]), pts: Record<string, number> = {}, doubt: string[] = [], out: string[] = [];
   const only = gamesAt(date).filter(([, g]) => g.players.length === r.rows.length && sure.length > 1 && sure.every((p) => g.players.includes(p)));
@@ -239,7 +239,7 @@ async function results(m: Msg, me: string | null, w: World, before: Msg[]): Prom
   if (out.length) notes.push(`${join(out, "y")} no ${out.length > 1 ? "tienen" : "tiene"} partido ese día en la app.`);
   if (doubt.length) notes.push(`No sé quién ${doubt.length > 1 ? "son" : "es"} ${join(doubt, "y")} en los partidos de ese día. Escribid su nombre y los puntos, por ejemplo: «Diego 32».`);
   if (!notes.length) return { source: "resultados", res: ["sin cambios: ya estaban en la app"] };
-  w.notes.push({ quote: m.id_message, text: notes.join("\n") });
+  w.notes.push({ quote: m.id_message, chat: m.chat, text: notes.join("\n") });
   return { source: "resultados", res: [...res, ...notes] };
 }
 /** Un mensaje que no apunta a nadie puede ser un comentario sobre un día con partido. */
@@ -255,11 +255,12 @@ async function apply(m: Msg, w: World): Promise<Any> {
   // quien no tiene el teléfono asociado se busca por su nombre de WhatsApp, solo entre los jugadores sin teléfono
   const known = new Set(Object.values(w.phones)), byName = m.phone && w.phones[m.phone] ? [] : findPeople(m.name, people(w.players).filter((p) => !known.has(p.id)));
   const me = (m.phone && w.phones[m.phone]) || (byName.length === 1 ? byName[0] : null);
-  const before = w.recent.filter((r) => r.id_message !== m.id_message && r.at <= m.at).slice(-15);
+  const all = w.recent.filter((r) => r.id_message !== m.id_message && r.at <= m.at), before = all.filter((r) => !r.chat).slice(-15);
+  if (m.chat) return await results(m, me, w, all);                                  // grupo de handicap: solo resultados
   const recentDays = [...new Set(before.flatMap((r) => takeDays(norm(r.text), madridDay(Date.parse(r.at))).days))];
   const ans = await answer(m, me, w); if (ans) return ans;
   const dr = drawReply(m, w, before); if (dr) return dr;
-  const rs = await results(m, me, w, before); if (rs) return rs;
+  const rs = await results(m, me, w, all); if (rs) return rs;
   let source = "reglas", d: Decision = parseRules(m.text, { me, today: said, signups, recentDays });
   if (d.kind === "claude") {
     const c = await askClaude({ hoy: said, escribe: { nombre: me ? w.players[me].name : m.name }, jugadores: people(w.players).map((p) => [p.name, p.short]), campos: Object.keys(w.courses).filter((x) => !isOther(x)).map((x) => ({ courseId: x, nombre: w.courses[x].name })),
@@ -358,6 +359,15 @@ async function answer(m: Msg, me: string | null, w: World): Promise<Any> {
   return res.length ? { source: "respuesta", res } : null;
 }
 
+/** Con todos los partidos de un día cerrados, si el día computa para handicap, manda el PDF de handicaps a su grupo. Otra vez solo si después cambia algún resultado. */
+async function sendHcps(w: World, cfg: Record<string, string>) {
+  const sent: Record<string, string> = parse(cfg.hcp_sent, {}), week = addDays(w.today, -7), games = await docs("games"), ready = closedDays(w.players, games, w.courses, cfg.hcp_since > week ? cfg.hcp_since : week, w.today);
+  const fresh = Object.keys(ready).filter((d) => sent[d] !== ready[d]).sort(); if (!fresh.length) return;
+  const app = (await docs("config")).app, last = fresh[fresh.length - 1], pdf = hcpPdf(w.players, hcpTable(w.players, games, w.courses, "9999"), app?.rfegAt ?? null, w.today);
+  const long = new Date(last + "T12:00:00Z").toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
+  await sendFile(cfg, pdf, `handicaps-LPH-${last}.pdf`, `Handicaps después de la jornada del ${long}${sent[last] ? " (corregido)" : ""}`, cfg.hcp_group);
+  await setCfg("hcp_sent", JSON.stringify(Object.fromEntries(Object.entries({ ...sent, ...ready }).filter(([d]) => d >= week))));       // si falla el envío, se reintenta en la siguiente pasada
+}
 const setCfg = async (key: string, value: string) => ok(await db.from("wa_config").upsert({ key, value }));
 const parse = (s: string, d: Any) => { try { return JSON.parse(s || ""); } catch { return d; } };
 
@@ -399,12 +409,13 @@ async function tick(force = false, wait = force): Promise<Any> {
     await saveDraws();
     for (const q of questions) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: q.text });
       for (const x of q.qs) { x.sent = true; x.at = new Date().toISOString(); } await setCfg("asked", JSON.stringify(w.asked)); }
-    for (const n of w.notes) await green(cfg, "sendMessage", { chatId: cfg.group_id, message: n.text, quotedMessageId: n.quote }).catch((e) => console.error(String(e.message)));
+    for (const n of w.notes) await green(cfg, "sendMessage", { chatId: n.chat || cfg.group_id, message: n.text, quotedMessageId: n.quote }).catch((e) => console.error(String(e.message)));
     const go = force || (diff && !!text);
     if (go) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: text || "No hay nadie apuntado.", linkPreview: false });
       await setCfg("last_sent", JSON.stringify(sig)); }                             // si el envío falla se reintenta en la siguiente pasada
     if (w.teeAsk && !w.teeAsk.at) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: `¿De qué día ${w.teeAsk.times.length > 1 ? "son las salidas" : "es la salida"} de las ${join(w.teeAsk.times, "y")}?` }); w.teeAsk.at = new Date().toISOString(); await saveDraws(); }
     if (cfg.draw === "on") await runDraws(w, cfg, saveDraws);                       // necesita la migración whatsapp_sorteo
+    if (cfg.hcp_group) await sendHcps(w, cfg);
     return { sent: go, text };
   } finally {
     await db.from("wa_config").update({ value: "" }).eq("key", "tick_lock").eq("value", mine);
@@ -418,6 +429,8 @@ async function admin(b: Any, cfg: Record<string, string>) {
     case "setup": return await green(cfg, "setSettings", { webhookUrl: `${url}/functions/v1/whatsapp-webhook`, webhookUrlToken: cfg.webhook_token, incomingWebhook: "yes",
       outgoingWebhook: "no", outgoingMessageWebhook: "no", outgoingAPIMessageWebhook: "no", stateWebhook: "no", pollMessageWebhook: "no", incomingCallWebhook: "no", editedMessageWebhook: "no", deletedMessageWebhook: "no", markIncomingMessagesReaded: "no" });
     case "groups": return (await green(cfg, "getContacts")).filter((c: Any) => String(c.id).endsWith("@g.us"));
+    case "hcp_pdf": { const [p, g, c, a] = await Promise.all([docs("players"), docs("games"), docs("courses"), docs("config")]), pdf = hcpPdf(p, hcpTable(p, g, c, "9999"), a.app?.rfegAt ?? null, madridDay(Date.now()));   // prueba: no manda nada
+      return { size: pdf.length, pdf: btoa(Array.from(pdf, (x) => String.fromCharCode(x)).join("")) }; }
     case "participants": { const g = await green(cfg, "getGroupData", { groupId: cfg.group_id }); const names = Object.fromEntries((await green(cfg, "getContacts")).map((c: Any) => [c.id, c.contactName || c.name]));
       return { subject: g.subject, participants: g.participants.map((p: Any) => ({ phone: phoneOf(p.phoneNumber || p.id), name: names[p.phoneNumber || p.id] ?? null })) }; }
     case "hcp": { const [p, g, c] = await Promise.all([docs("players"), docs("games"), docs("courses")]); return lphHcps(p, g, c, "9999"); }
@@ -442,16 +455,18 @@ Deno.serve(async (req) => {
     try { return reply(await tick(true)); } catch (e) { return reply({ error: String((e as Error).message) }, 500); }
   }
   if (!same(header.replace(/^Bearer /i, ""), cfg.webhook_token)) return json({ error: "auth" }, 401);
-  if (cfg.mode === "off" || w?.typeWebhook !== "incomingMessageReceived" || !cfg.group_id || w.senderData?.chatId !== cfg.group_id) return json({ ok: true });
+  if (cfg.mode === "off" || w?.typeWebhook !== "incomingMessageReceived" || !cfg.group_id) return json({ ok: true });
+  const from = w.senderData?.chatId, side = !!cfg.hcp_group && from === cfg.hcp_group; if (from !== cfg.group_id && !side) return json({ ok: true });
   const md = w.messageData || {}, text = md.textMessageData?.textMessage ?? md.extendedTextMessageData?.text ?? "";
   const at = Number(w.timestamp) * 1000;
   if (!text || !w.idMessage || !at || Date.now() - at > 12 * 36e5) return json({ ok: true });      // sin texto o atrasado
-  const ins = await db.from("wa_recent").insert({ id_message: String(w.idMessage), at: new Date(at).toISOString(), phone: phoneOf(w.senderData.sender), name: String(w.senderData.senderContactName || w.senderData.senderName || "").slice(0, 60), text: String(text).slice(0, 4000), ...(cfg.draw === "on" ? { quoted: md.quotedMessage?.stanzaId ?? md.extendedTextMessageData?.stanzaId ?? null } : {}) });
+  if (side && !readResults(String(text), madridDay(at))) return json({ ok: true });                // de ese grupo solo se guardan los resultados
+  const ins = await db.from("wa_recent").insert({ id_message: String(w.idMessage), at: new Date(at).toISOString(), phone: phoneOf(w.senderData.sender), name: String(w.senderData.senderContactName || w.senderData.senderName || "").slice(0, 60), text: String(text).slice(0, 4000), ...(side ? { chat: from } : {}), ...(cfg.draw === "on" ? { quoted: md.quotedMessage?.stanzaId ?? md.extendedTextMessageData?.stanzaId ?? null } : {}) });
   if (ins.error) return ins.error.code === "23505" ? json({ ok: true, dup: true }) : json({ error: "db" }, 500);   // Green API puede repetir un aviso
   // deno-lint-ignore no-explicit-any
-  if (String(text).split("\n").some(isCommand)) (globalThis as any).EdgeRuntime.waitUntil(tick(true).catch((e) => console.error(String((e as Error).message))));
+  if (!side && String(text).split("\n").some(isCommand)) (globalThis as any).EdgeRuntime.waitUntil(tick(true).catch((e) => console.error(String((e as Error).message))));
   // deno-lint-ignore no-explicit-any
-  else if (yesNo(String(text)) && parse(cfg.draws, []).some((d: Draw) => d.state === "open")) (globalThis as any).EdgeRuntime.waitUntil(tick(false, true).catch((e) => console.error(String((e as Error).message))));   // el sorteo no espera a la media hora
+  else if (!side && yesNo(String(text)) && parse(cfg.draws, []).some((d: Draw) => d.state === "open")) (globalThis as any).EdgeRuntime.waitUntil(tick(false, true).catch((e) => console.error(String((e as Error).message))));   // el sorteo no espera a la media hora
   // deno-lint-ignore no-explicit-any
   else if (readResults(String(text), madridDay(at))) (globalThis as any).EdgeRuntime.waitUntil(tick(false, true).catch((e) => console.error(String((e as Error).message))));   // los resultados, tampoco
   return json({ ok: true });
