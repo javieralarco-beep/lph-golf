@@ -30,7 +30,7 @@ async function green(cfg: Record<string, string>, method: string, body?: unknown
 
 async function sendFile(cfg: Record<string, string>, file: Uint8Array<ArrayBuffer>, name: string, caption: string) {
   const f = new FormData(); f.append("chatId", cfg.group_id); f.append("caption", caption); f.append("fileName", name); f.append("file", new Blob([file], { type: "application/pdf" }), name);
-  const r = await fetch(`${cfg.media_url || "https://media.green-api.com"}/waInstance${cfg.id_instance}/sendFileByUpload/${(Deno.env.get("GREENAPI_TOKEN") || "").trim()}`, { method: "POST", body: f }).catch(() => { throw new Error("Green API no responde"); });
+  const r = await fetch(`${cfg.api_url}/waInstance${cfg.id_instance}/sendFileByUpload/${(Deno.env.get("GREENAPI_TOKEN") || "").trim()}`, { method: "POST", body: f, signal: AbortSignal.timeout(40_000) }).catch(() => { throw new Error("Green API no responde"); });
   if (!r.ok) throw new Error(`Green API sendFileByUpload: ${r.status}`);
 }
 
@@ -343,7 +343,6 @@ async function admin(b: Any, cfg: Record<string, string>) {
     case "groups": return (await green(cfg, "getContacts")).filter((c: Any) => String(c.id).endsWith("@g.us"));
     case "participants": { const g = await green(cfg, "getGroupData", { groupId: cfg.group_id }); const names = Object.fromEntries((await green(cfg, "getContacts")).map((c: Any) => [c.id, c.contactName || c.name]));
       return { subject: g.subject, participants: g.participants.map((p: Any) => ({ phone: phoneOf(p.phoneNumber || p.id), name: names[p.phoneNumber || p.id] ?? null })) }; }
-    case "media": { const r = await fetch(`${cfg.media_url || "https://media.green-api.com"}/waInstance${cfg.id_instance}/sendFileByUpload/${(Deno.env.get("GREENAPI_TOKEN") || "").trim()}`, { method: "POST", body: new FormData() }); return { status: r.status, body: (await r.text()).slice(0, 200) }; }   // sin archivo: comprueba el acceso y no manda nada
     case "tick": return await tick(!!b.force);
     default: return { error: "acción desconocida" };
   }
