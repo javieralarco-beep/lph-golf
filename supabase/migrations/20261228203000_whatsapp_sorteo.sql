@@ -1,8 +1,8 @@
 -- Sorteo pedido desde el grupo de WhatsApp: vale para cualquier día (draw_matches, el de la app, es solo para hoy).
-alter table public.wa_recent add column quoted text;      -- mensaje al que contesta
+alter table public.wa_recent add column if not exists quoted text;      -- mensaje al que contesta
 insert into public.wa_config values ('draws','[]'),('tee_ask',''),('draw','on') on conflict (key) do nothing;
 -- Forma al azar los partidos de un día y campo. Si ya los hay, solo los rehace cuando nadie los ha preparado ni empezado.
-create function public.wa_draw(p_day text, p_course text) returns integer language plpgsql security definer set search_path = '' as $$
+create or replace function public.wa_draw(p_day text, p_course text) returns integer language plpgsql security definer set search_path = '' as $$
 declare v_ids text[]; v_dn int; v_order int; v_made int := 0; two boolean; grp record; pids text[]; sizes int[]; sz int; k int;
 begin
   if p_day < private.madrid_today() then raise exception 'pasado'; end if;
