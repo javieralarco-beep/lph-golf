@@ -6,7 +6,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import Anthropic from "npm:@anthropic-ai/sdk@1.25.0";
 import { jsonSchemaOutputFormat } from "npm:@anthropic-ai/sdk@1.25.0/helpers/json-schema";
-import { type Action, buildList, changed, checkActions, commentDays, type Decision, findPeople, isCommand, isNick, isOther, labels, madridDay, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, resolveCourse, type Signup, takeDays, type Tee, unclearIntent } from "./logic.ts";
+import { type Action, buildList, changed, checkActions, commentDays, courseOfTimes, dayName, type Decision, findPeople, isCommand, isNick, isOther, join, labels, madridDay, matchCount, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, resolveCourse, type Signup, takeDays, type Tee, unclearIntent, yesNo } from "./logic.ts";
+import { matchesPdf } from "./pdf.ts";
 
 const url = Deno.env.get("SUPABASE_URL")!;
 const db = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
@@ -25,6 +26,12 @@ async function green(cfg: Record<string, string>, method: string, body?: unknown
     .catch(() => { throw new Error("Green API no responde"); });                 // el error original llevaría el token en la URL
   if (!r.ok) throw new Error(`Green API ${method}: ${r.status}`);
   return await r.json();
+}
+
+async function sendFile(cfg: Record<string, string>, file: Uint8Array<ArrayBuffer>, name: string, caption: string) {
+  const f = new FormData(); f.append("chatId", cfg.group_id); f.append("caption", caption); f.append("fileName", name); f.append("file", new Blob([file], { type: "application/pdf" }), name);
+  const r = await fetch(`${cfg.media_url || "https://media.green-api.com"}/waInstance${cfg.id_instance}/sendFileByUpload/${(Deno.env.get("GREENAPI_TOKEN") || "").trim()}`, { method: "POST", body: f }).catch(() => { throw new Error("Green API no responde"); });
+  if (!r.ok) throw new Error(`Green API sendFileByUpload: ${r.status}`);
 }
 
 const SCHEMA = { type: "object", additionalProperties: false, required: ["intent", "actions"], properties: {
@@ -51,10 +58,12 @@ async function askClaude(input: unknown): Promise<{ intent: string; actions: Act
   return JSON.parse(r.content.filter((b: Any) => b.type === "text").map((b: Any) => b.text).join(""));
 }
 
-type Msg = { id_message: string; at: string; phone: string | null; name: string; text: string };
+type Msg = { id_message: string; at: string; phone: string | null; name: string; text: string; quoted?: string | null };
+/** Sorteo de un día y campo. wait: aún faltan jugadores para las horas que hay; open: preguntado en el grupo; drawn: hecho, falta mandar el PDF. loose: apuntados después por los que ya se preguntó. */
+type Draw = { date: string; courseId: string | null; state: "wait" | "open" | "drawn" | "done" | "no"; at: string; msg?: string; loose?: string };
 /** Nombre con varios candidatos ese día. ids: p:jugador o c:invitado común. */
 type Asked = { name: string; date: string; courseId: string | null; ids: string[]; at: string; sent: boolean; done: boolean };
-type World = { today: string; players: Record<string, Any>; courses: Record<string, Any>; games: Record<string, Any>; days: Record<string, Any>; commons: Record<string, Any>; guests: Record<string, Any>; sg: Record<string, Any>; phones: Record<string, string>; recent: Msg[]; dropped: Set<string>; nicks: Record<string, string>; asked: Asked[]; notes: { text: string; quote: string }[]; comments: Record<string, Any>; seen: Set<string>; write: boolean };
+type World = { today: string; players: Record<string, Any>; courses: Record<string, Any>; games: Record<string, Any>; days: Record<string, Any>; commons: Record<string, Any>; guests: Record<string, Any>; sg: Record<string, Any>; phones: Record<string, string>; recent: Msg[]; dropped: Set<string>; nicks: Record<string, string>; asked: Asked[]; notes: { text: string; quote: string }[]; comments: Record<string, Any>; seen: Set<string>; draws: Draw[]; teeAsk: { times: string[]; at: string; msg?: string } | null; write: boolean };
 const people = (m: Record<string, Any>): Person[] => Object.entries(m).filter(([, x]) => x.active !== false).map(([id, x]) => ({ id, name: x.name || "", short: x.short }));
 /** Persona y día, igual para jugadores e invitados (el id de un invitado cambia cada día). */
 const keyOf = (w: World, s: Any) => s.date + "|" + (s.guest ? norm(w.guests[s.pid]?.name ?? s.pid) : s.pid);
@@ -69,16 +78,85 @@ function teesOf(w: World, date: string, c: string | null): string[] {
   return gs.length ? [...new Set(gs.map((g: Any, i) => g.teeTime === undefined ? plan[i] : g.teeTime).filter(Boolean) as string[])].sort() : plan;
 }
 /** Hora de salida escrita en el chat. En un listado copiado no vuelve a poner una que ya se cambió en la app. */
-async function setTees(w: World, t: Tee, by: string, fromList: boolean, say: (t: string) => void) {
+async function setTees(w: World, t: Tee & { date: string }, by: string, fromList: boolean, say: (t: string) => void) {
   if (t.date < w.today || isOther(t.courseId)) return;
-  const c = resolveCourse(t.courseId, t.date, listed(w) as Signup[]), cur: string[] = w.days[teeId(t.date, c)]?.teeTimes || [], shown = teesOf(w, t.date, c);
+  const old = resolveCourse(t.courseId, t.date, listed(w) as Signup[]); let c = old;
+  const ph = t.courseId ?? (t.exact && (old === null || old.startsWith("ph-")) ? courseOfTimes(t.times) : null);        // el campo sale de las horas, salvo en listados ya cambiados en la app
+  if (ph && w.courses[ph] && !(fromList && t.times.every((x) => w.seen.has(`${t.date}|t|${old}|${x}`)))) { await setCourse(w, t.date, ph, say); if (t.courseId || listed(w).some((s) => s.date === t.date && s.courseId === ph)) c = ph; }
+  const cur: string[] = w.days[teeId(t.date, c)]?.teeTimes || [], shown = teesOf(w, t.date, c);
   const times = fromList ? t.times.filter((x) => shown.includes(x) || !w.seen.has(`${t.date}|t|${c}|${x}`)) : t.times;
   if (times.every((x) => shown.includes(x))) return;
   if (Object.values(w.games).some((g: Any) => g.date === t.date && (g.courseId || null) === c && g.status === "playing" && !isLive(g) && g.teeTime !== undefined)) return say("los partidos ya tienen su hora en la app");
+  if (!w.draws.some((d) => d.date === t.date && d.courseId === c)) w.draws.push({ date: t.date, courseId: c, state: "wait", at: new Date().toISOString() });
   const games = Math.max(1, Math.ceil(listed(w).filter((s) => s.date === t.date && (s.courseId || null) === c).length / 4));
-  const next = (fromList || cur.length + times.length > games ? times : [...new Set([...cur, ...times])]).sort(), data = { date: t.date, courseId: c, teeTimes: next, by, at: Date.now() };
+  const next = (fromList || times.length > 1 || cur.length + times.length > games ? times : [...new Set([...cur, ...times])]).sort(), data = { date: t.date, courseId: c, teeTimes: next, by, at: Date.now() };
   if (w.write) ok(await db.from("docs").upsert({ col: "days", id: teeId(t.date, c), data }, { onConflict: "col,id" }));
   w.days[teeId(t.date, c)] = data; say("salida " + next.join(" y "));
+}
+/** Pone el campo a los apuntados de un día: a los que no tienen y, si todos iban al otro de Puerta de Hierro, a todos. */
+async function setCourse(w: World, date: string, to: string, say: (t: string) => void) {
+  const day = listed(w).filter((s) => s.date === date), froms = [...new Set(day.map((s) => s.courseId || null))], one = froms.length === 1 && (froms[0] === null || (froms[0].startsWith("ph-") && to.startsWith("ph-")));
+  if (Object.values(w.games).some((g: Any) => g.date === date && !isLive(g) && (!g.setup || (g.courseId && g.courseId !== to && one)))) return;            // con partidos ya hechos, el campo se cambia en la app
+  const move = day.filter((s) => (s.courseId || null) !== to && (one || !s.courseId)); if (!move.length) return;
+  const upd = async (col: string, m: Record<string, Any>, id: string) => { const data = { ...m[id], courseId: to }; if (w.write) ok(await db.from("docs").update({ data }).eq("col", col).eq("id", id)); m[id] = data; };
+  const from = move[0].courseId || null;
+  for (const s of move) await upd("signups", w.sg, `${s.date}_${s.pid}`);
+  const plan = w.days[teeId(date, from)]; if (plan?.teeTimes?.length) { const data = { ...plan, teeTimes: [] }; if (w.write) ok(await db.from("docs").update({ data }).eq("col", "days").eq("id", teeId(date, from))); w.days[teeId(date, from)] = data; }
+  w.draws = w.draws.filter((d) => d.date !== date || d.courseId !== from || d.state !== "wait");
+  for (const [id, g] of Object.entries(w.games)) if (g.date === date && g.setup && !g.courseId && !isLive(g)) await upd("games", w.games, id);
+  for (const [id, n] of Object.entries(w.comments)) if (n.date === date && (n.courseId || null) === from) await upd("notes", w.comments, id);
+  if (w.write) { const id = (c: string | null) => date + "_" + (c || ""), p = ok(await db.from("docs").select("id,data").eq("col", "pools").eq("id", id(from))) as Any[];      // la tarifa de la pool se va con ellos, como en la app
+    if (p[0]?.data?.fee) { const q = ok(await db.from("docs").select("id,data").eq("col", "pools").eq("id", id(to))) as Any[]; if (!q[0]?.data?.fee) ok(await db.from("docs").upsert({ col: "pools", id: id(to), data: { ...p[0].data, courseId: to, at: Date.now() } }, { onConflict: "col,id" })); } }
+  say("campo " + (w.courses[to]?.name ?? to));
+}
+/** Horas sin decir el día: el único abierto o el único del que se acaba de hablar; si no, se pregunta. */
+function teeDay(w: World, before: Msg[], at: number): string | null {
+  const open = [...new Set(listed(w).map((s) => s.date))], near = before.filter((r) => at - Date.parse(r.at) < 2 * 36e5);
+  const said = [...new Set(near.flatMap((r) => takeDays(norm(r.text), madridDay(Date.parse(r.at))).days))].filter((d) => open.includes(d));
+  return open.length === 1 ? open[0] : said.length === 1 ? said[0] : null;
+}
+/** Sí o no a la pregunta del sorteo: citándola o, si es la última pregunta del grupo, en las 3 horas siguientes. */
+function drawReply(m: Msg, w: World, before: Msg[]): Any {
+  const yn = yesNo(m.text); if (!yn || (yn === "yes" && !m.quoted && !/^si+\b|sorte/.test(norm(m.text)))) return null;      // «ok» o «vale» sueltos pueden ser de otra cosa
+  const at = Date.parse(m.at), open = w.draws.filter((d) => d.state === "open"), q = open.filter((d) => m.quoted ? d.msg === m.quoted : at > Date.parse(d.at) && at - Date.parse(d.at) < 3 * 36e5);
+  if (!q.length || (!m.quoted && !/sorte/.test(norm(m.text)) && before.some((r) => r.text.includes("?") && Date.parse(r.at) > Math.min(...q.map((d) => Date.parse(d.at)))))) return null;
+  for (const d of q) { d.state = yn === "yes" ? "drawn" : "no"; d.msg = yn === "yes" ? "" : d.msg; }                    // drawn sin msg: hay que sortear y mandar el PDF
+  return { source: "sorteo", res: q.map((d) => `${d.date}: ${yn === "yes" ? "sortear" : "no sortear"}`) };
+}
+const courseShort = (w: World, c: string | null) => c && w.courses[c] ? w.courses[c].name.replace(/^(RC|Real Club( de Golf)?) /, "").replace(" · ", " ") : "";
+const inCourse = (w: World, d: Draw) => listed(w).filter((s) => s.date === d.date && (s.courseId || null) === d.courseId);
+const gamesOf = (w: World, d: Draw) => Object.entries(w.games).filter(([, g]) => g.date === d.date && (g.courseId || null) === d.courseId && !isLive(g)).sort((a, b) => (a[1].order || 0) - (b[1].order || 0));
+
+/** Pregunta si se sortea, sortea lo aceptado y manda el PDF. */
+async function runDraws(w: World, cfg: Record<string, string>, save: () => Promise<void>) {
+  const send = async (message: string) => (await green(cfg, "sendMessage", { chatId: cfg.group_id, message })).idMessage as string | undefined;
+  for (const d of w.draws) {
+    const day = dayName(d.date, w.today), where = courseShort(w, d.courseId), title = `${day}${where ? " en " + where : ""}`;
+    if (d.state === "drawn") {
+      if (!d.msg) {
+        const { error } = await db.rpc("wa_draw", { p_day: d.date, p_course: d.courseId });
+        if (error) { const why = /preparado/.test(error.message) ? "ya hay algún partido preparado o empezado. Se puede cambiar en la app" : /no_cuadra/.test(error.message) ? "con los que hay no salen partidos de 3 o 4" : null;
+          if (!why) throw new Error(error.message);
+          d.state = "done"; await save(); await send(`No puedo sortear los partidos del ${title}: ${why}.`); continue; }
+        d.msg = "ok"; await save(); w.games = await docs("games");                    // si falla el envío, la próxima vez solo se manda el PDF
+      }
+      const gs = gamesOf(w, d), plan: string[] = w.days[teeId(d.date, d.courseId)]?.teeTimes || [], name = (p: string) => (w.guests[p]?.name || w.players[p]?.name || "Jugador").trim();
+      const long = new Date(d.date + "T12:00:00Z").toLocaleDateString("es-ES", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" });
+      const pdf = matchesPdf(long.charAt(0).toUpperCase() + long.slice(1), w.courses[d.courseId!]?.name ?? "", gs.map(([, g], i) => ({ teeTime: (g.teeTime === undefined ? plan[i] : g.teeTime) || null, players: g.players.map(name) })));
+      await sendFile(cfg, pdf, `partidos-LPH-${d.date}.pdf`, `Partidos del ${title}`); d.state = "done"; await save(); continue;
+    }
+    const day1 = inCourse(w, d), gs = gamesOf(w, d), tt = teesOf(w, d.date, d.courseId);
+    if (d.state === "wait" && !gs.length && matchCount(day1.length) >= Math.max(2, tt.length) && tt.length) {
+      d.msg = await send(`${day.charAt(0).toUpperCase() + day.slice(1)}${where ? ", " + where : ""}: ${tt.length > 1 ? "salidas" : "salida"} a las ${join(tt, "y")}. ¿Queréis que la app sortee los partidos? Contestad «sí» y mando el PDF.`);
+      d.state = "open"; d.at = new Date().toISOString(); await save();
+    } else if (d.state === "done" && gs.length && gs.every(([, g]) => g.setup && g.draw === "sorteo")) {
+      const inG = new Set(gs.flatMap(([, g]) => g.players)), late = day1.filter((s) => !inG.has(s.pid)), key = late.map((s) => s.pid).sort().join();
+      if (!late.length || key === d.loose || matchCount(day1.length) < 2 || day1.length === 5) continue;
+      const names = late.map((s) => (w.guests[s.pid]?.name || w.nicks[s.pid] || w.players[s.pid]?.short || w.players[s.pid]?.name || "").trim());
+      d.msg = await send(`${join(names, "y")} no ${names.length > 1 ? "tienen" : "tiene"} partido el ${title}. ¿Vuelvo a sortear? Contestad «sí» y mando el PDF nuevo.`);
+      d.loose = key; d.state = "open"; d.at = new Date().toISOString(); await save();
+    }
+  }
 }
 /** Comentario del chat, al día de la app. Una sola vez aunque se vuelva a copiar o se borre en la app. */
 async function comment(w: World, m: Msg, date: string, by: string | null, name: string, raw: string, say: (t: string) => void) {
@@ -106,6 +184,7 @@ async function apply(m: Msg, w: World): Promise<Any> {
   const before = w.recent.filter((r) => r.id_message !== m.id_message && r.at <= m.at).slice(-15);
   const recentDays = [...new Set(before.flatMap((r) => takeDays(norm(r.text), madridDay(Date.parse(r.at))).days))];
   const ans = await answer(m, me, w); if (ans) return ans;
+  const dr = drawReply(m, w, before); if (dr) return dr;
   let source = "reglas", d: Decision = parseRules(m.text, { me, today: said, signups, recentDays });
   if (d.kind === "claude") {
     const c = await askClaude({ hoy: said, escribe: { nombre: me ? w.players[me].name : m.name }, jugadores: people(w.players).map((p) => [p.name, p.short]), campos: Object.keys(w.courses).filter((x) => !isOther(x)).map((x) => ({ courseId: x, nombre: w.courses[x].name })),
@@ -135,7 +214,12 @@ async function apply(m: Msg, w: World): Promise<Any> {
     if (p.length === 1 && !w.nicks[p[0]] && isNick(a.who, people(w.players).find((x) => x.id === p[0])!)) w.nicks[p[0]] = name;   // en el listado sale como le llaman en el grupo
     await enroll(w, a, ids.length ? target(w, ids[0]) : { guest: { name, hcp: null } }, me, !!d.list, say);   // desconocido: invitado con el handicap pendiente
   }
-  for (const t of d.tees ?? []) await setTees(w, t, me ?? "admin", !!d.list, (x) => res.push(`${t.date}: ${x}`));
+  for (const t of d.tees ?? []) {
+    const other = !t.date && before.some((r) => at - Date.parse(r.at) < 36e5 && isOther(/sotogrande/.test(norm(r.text)) ? "sotogrande" : /valderrama/.test(norm(r.text)) ? "valderrama" : null)); if (other) continue;   // hablaban de otro campo
+    const date = t.date ?? teeDay(w, before, at);
+    if (!date) { if (listed(w).length) { w.teeAsk = { times: t.times, at: "" }; res.push("duda: no dice de qué día son las " + join(t.times, "y")); } continue; }
+    await setTees(w, { ...t, date }, me ?? "admin", !!d.list, (x) => res.push(`${date}: ${x}`));
+  }
   for (const n of d.notes ?? []) {
     const p = n.who === null ? [] : findPeople(n.who, people(w.players)); if (n.who !== null && p.length > 1) continue;
     await comment(w, m, n.date, n.who === null ? me : p[0] ?? null, n.who === null ? m.name : niceName(n.who), n.text, (x) => res.push(`${n.date} ${n.who ?? m.name}: ${x}`));
@@ -183,7 +267,10 @@ async function enroll(w: World, a: Action, t: Target, me: string | null, fromLis
 async function answer(m: Msg, me: string | null, w: World): Promise<Any> {
   const at = Date.parse(m.at), said = madridDay(at), res: string[] = [];
   if (m.text.length > 60 || parseList(m.text, said)) return null;
-  const { days, rest } = takeDays(norm(m.text), said), self = /^(?:soy )?yo(?: mismo)?$/.test(rest);
+  const { days, rest } = takeDays(norm(m.text), said);
+  const ta = w.teeAsk; if (ta?.at && days.length === 1 && at > Date.parse(ta.at) && at - Date.parse(ta.at) < 864e5 && !rest.replace(/\b(?:son|es|las|para|del|de|el|la)\b/g, "").trim()) {
+    w.teeAsk = null; await setTees(w, { date: days[0], courseId: null, times: ta.times, exact: true }, me ?? "admin", false, (x) => res.push(`${days[0]}: ${x}`)); return { source: "respuesta", res }; }
+  const self = /^(?:soy )?yo(?: mismo)?$/.test(rest);
   for (const q of w.asked.filter((x) => x.sent && !x.done && x.date >= w.today && at > Date.parse(x.at) && at - Date.parse(x.at) < 864e5 && (!days.length || days.includes(x.date)))) {
     const id = self ? q.ids.find((x) => x === "p:" + me) : pickAnswer(rest, q.name, optionsOf(w, q.ids)); if (!id) continue;
     if (id[0] === "p" && !self) { const n = labels(optionsOf(w, q.ids))[q.ids.indexOf(id)]; w.nicks[id.slice(2)] ??= n; }
@@ -197,11 +284,11 @@ const setCfg = async (key: string, value: string) => ok(await db.from("wa_config
 const parse = (s: string, d: Any) => { try { return JSON.parse(s || ""); } catch { return d; } };
 
 /** Pasa a la app lo pendiente del chat y manda el listado si ha cambiado (o siempre, con force). */
-async function tick(force = false): Promise<Any> {
+async function tick(force = false, wait = force): Promise<Any> {
   const stale = new Date(Date.now() - 180_000).toISOString(), mine = new Date().toISOString();
   for (let i = 0; ; i++) {                                                          // una pasada a la vez
     if (ok(await db.from("wa_config").update({ value: mine }).eq("key", "tick_lock").lt("value", stale).select("key")).length) break;
-    if (!force || i >= 10) return { busy: true };
+    if (!wait || i >= 10) return { busy: true };
     await new Promise((r) => setTimeout(r, 2000));
   }
   try {
@@ -210,7 +297,7 @@ async function tick(force = false): Promise<Any> {
     const [players, courses, games, days, commons, guests, sg, comments, phones, recent] = await Promise.all([docs("players"), docs("courses"), docs("games"), docs("days"), docs("commons"), docs("guests"), docs("signups"), docs("notes"),
       db.from("wa_phones").select("phone,pid").then(ok), db.from("wa_recent").select("*").order("at").order("id_message").then(ok)]) as Any[];
     const future = (o: string[]) => o.filter((k) => k.slice(0, 10) >= today);
-    const w: World = { today, players, courses, games, days, commons, guests, sg, phones: Object.fromEntries(phones.map((p: Any) => [p.phone, p.pid])), recent, dropped: new Set(future(parse(cfg.dropped, []))), nicks: parse(cfg.nicks, {}), asked: parse(cfg.asked, []).filter((q: Asked) => q.date >= today), notes: [], comments, seen: new Set(future(parse(cfg.seen, []))), write };
+    const w: World = { today, players, courses, games, days, commons, guests, sg, phones: Object.fromEntries(phones.map((p: Any) => [p.phone, p.pid])), recent, dropped: new Set(future(parse(cfg.dropped, []))), nicks: parse(cfg.nicks, {}), asked: parse(cfg.asked, []).filter((q: Asked) => q.date >= today), notes: [], comments, seen: new Set(future(parse(cfg.seen, []))), draws: parse(cfg.draws, []).filter((d: Draw) => d.date >= today), teeAsk: parse(cfg.tee_ask, null), write };
     const remember = () => { for (const s of listed(w)) { if (s.booking) w.seen.add(`${s.date}|h|${keyOf(w, s)}`); const c = s.courseId || null; for (const t of teesOf(w, s.date, c)) w.seen.add(`${s.date}|t|${c}|${t}`); } };
     remember();
     const now = new Set(listed(w).map((s) => keyOf(w, s)));
@@ -226,17 +313,21 @@ async function tick(force = false): Promise<Any> {
     const pend = w.asked.filter((q) => !q.sent && !q.done), questions = [...new Set(pend.map((q) => norm(q.name)))].map((n) => { const qs = pend.filter((q) => norm(q.name) === n);
       return { qs, text: question(qs[0].name, qs.map((q) => q.date), labels(optionsOf(w, qs[0].ids)), today) }; });
     await setCfg("preview", [...questions.map((q) => q.text), ...w.notes.map((n) => n.text), text].join("\n\n"));
+    const saveDraws = async () => { await setCfg("draws", JSON.stringify(w.draws)); await setCfg("tee_ask", w.teeAsk ? JSON.stringify(w.teeAsk) : ""); };
     if (!write) return { mode: cfg.mode, text, changed: diff, questions: questions.map((q) => q.text) };
     await setCfg("nicks", JSON.stringify(w.nicks)); await setCfg("asked", JSON.stringify(w.asked));
     remember(); await setCfg("seen", JSON.stringify([...w.seen]));
     await setCfg("dropped", JSON.stringify([...w.dropped])); await setCfg("snapshot", JSON.stringify(listed(w).map((s) => keyOf(w, s))));
+    await saveDraws();
     for (const q of questions) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: q.text });
       for (const x of q.qs) { x.sent = true; x.at = new Date().toISOString(); } await setCfg("asked", JSON.stringify(w.asked)); }
     for (const n of w.notes) await green(cfg, "sendMessage", { chatId: cfg.group_id, message: n.text, quotedMessageId: n.quote }).catch((e) => console.error(String(e.message)));
-    if (!force && (!diff || !text)) return { sent: false, text };
-    await green(cfg, "sendMessage", { chatId: cfg.group_id, message: text || "No hay nadie apuntado.", linkPreview: false });
-    await setCfg("last_sent", JSON.stringify(sig));                                 // si el envío falla se reintenta en la siguiente pasada
-    return { sent: true, text };
+    const go = force || (diff && !!text);
+    if (go) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: text || "No hay nadie apuntado.", linkPreview: false });
+      await setCfg("last_sent", JSON.stringify(sig)); }                             // si el envío falla se reintenta en la siguiente pasada
+    if (w.teeAsk && !w.teeAsk.at) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: `¿De qué día ${w.teeAsk.times.length > 1 ? "son las salidas" : "es la salida"} de las ${join(w.teeAsk.times, "y")}?` }); w.teeAsk.at = new Date().toISOString(); await saveDraws(); }
+    if (cfg.draw === "on") await runDraws(w, cfg, saveDraws);                       // necesita la migración whatsapp_sorteo
+    return { sent: go, text };
   } finally {
     await db.from("wa_config").update({ value: "" }).eq("key", "tick_lock").eq("value", mine);
     await db.from("wa_recent").delete().lt("at", new Date(Date.now() - 48 * 36e5).toISOString());
@@ -251,6 +342,7 @@ async function admin(b: Any, cfg: Record<string, string>) {
     case "groups": return (await green(cfg, "getContacts")).filter((c: Any) => String(c.id).endsWith("@g.us"));
     case "participants": { const g = await green(cfg, "getGroupData", { groupId: cfg.group_id }); const names = Object.fromEntries((await green(cfg, "getContacts")).map((c: Any) => [c.id, c.contactName || c.name]));
       return { subject: g.subject, participants: g.participants.map((p: Any) => ({ phone: phoneOf(p.phoneNumber || p.id), name: names[p.phoneNumber || p.id] ?? null })) }; }
+    case "media": { const r = await fetch(`${cfg.media_url || "https://media.green-api.com"}/waInstance${cfg.id_instance}/sendFileByUpload/${(Deno.env.get("GREENAPI_TOKEN") || "").trim()}`, { method: "POST", body: new FormData() }); return { status: r.status, body: (await r.text()).slice(0, 200) }; }   // sin archivo: comprueba el acceso y no manda nada
     case "tick": return await tick(!!b.force);
     default: return { error: "acción desconocida" };
   }
@@ -276,9 +368,11 @@ Deno.serve(async (req) => {
   const md = w.messageData || {}, text = md.textMessageData?.textMessage ?? md.extendedTextMessageData?.text ?? "";
   const at = Number(w.timestamp) * 1000;
   if (!text || !w.idMessage || !at || Date.now() - at > 12 * 36e5) return json({ ok: true });      // sin texto o atrasado
-  const ins = await db.from("wa_recent").insert({ id_message: String(w.idMessage), at: new Date(at).toISOString(), phone: phoneOf(w.senderData.sender), name: String(w.senderData.senderContactName || w.senderData.senderName || "").slice(0, 60), text: String(text).slice(0, 4000) });
+  const ins = await db.from("wa_recent").insert({ id_message: String(w.idMessage), at: new Date(at).toISOString(), phone: phoneOf(w.senderData.sender), name: String(w.senderData.senderContactName || w.senderData.senderName || "").slice(0, 60), text: String(text).slice(0, 4000), ...(cfg.draw === "on" ? { quoted: md.quotedMessage?.stanzaId ?? md.extendedTextMessageData?.stanzaId ?? null } : {}) });
   if (ins.error) return ins.error.code === "23505" ? json({ ok: true, dup: true }) : json({ error: "db" }, 500);   // Green API puede repetir un aviso
   // deno-lint-ignore no-explicit-any
   if (String(text).split("\n").some(isCommand)) (globalThis as any).EdgeRuntime.waitUntil(tick(true).catch((e) => console.error(String((e as Error).message))));
+  // deno-lint-ignore no-explicit-any
+  else if (yesNo(String(text)) && parse(cfg.draws, []).some((d: Draw) => d.state === "open")) (globalThis as any).EdgeRuntime.waitUntil(tick(false, true).catch((e) => console.error(String((e as Error).message))));   // el sorteo no espera a la media hora
   return json({ ok: true });
 });

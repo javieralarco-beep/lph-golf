@@ -1,4 +1,4 @@
-import { buildList, changed, checkActions, commentDays, type Ctx, findPeople, isCommand, isNick, labels, pickAnswer, question, madridDay, norm, parseList, parseRules, readList, resolveCourse, takeDays, takeTimes, unclearIntent } from "./logic.ts";
+import { buildList, changed, checkActions, commentDays, courseOfTimes, matchCount, type Ctx, findPeople, isCommand, isNick, labels, pickAnswer, question, madridDay, norm, parseList, parseRules, readList, readTimes, resolveCourse, takeDays, takeTimes, unclearIntent, yesNo } from "./logic.ts";
 const eq = (a: unknown, b: unknown, m: string) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(`${m}: ${x} ≠ ${y}`); };
 const T = "2026-12-28";                                                    // lunes
 const su = (pid: string, date: string, courseId: string | null = "ph-abajo") => ({ pid, date, courseId, booking: false });
@@ -72,6 +72,18 @@ Deno.test("horas y comentarios", () => {
   const c = (t: string, o = ["2027-01-02"]) => commentDays(t, T, o, []).map((d) => d.slice(5)).join();
   eq([c("Voy a comer el sábado pero no a jugar"), c("No voy a poder el sábado"), c("Llego sobre las 10"), c("jajaja qué bueno"), c("¿quién juega el sábado?"), c("Voy a hacer unas pruebas de conectar el chat con la app"), c("el domingo ceno fuera"), c("Llego sobre las 10", ["2027-01-02", "2027-01-03"]), c("sábado en Valderrama gran día"), c("Pero como LPH Golf es una señorita androide, seguro que domina el francés")], ["01-02", "01-02", "", "", "", "", "", "", "", ""].map((x, i) => i === 2 ? "01-02" : x), "comentarios");
 });
+Deno.test("horas de salida del chat", () => {
+  const r = (t: string) => readTimes(t).times.join(" ");
+  eq(["13 05 y 13 15", "13 10 20 y 30", "13:10, 20 y 30", "1305 1315", "13.05/13.15", "13 50 14 00 10", "14 45 15 05", "10 05 10 15", "10 00 10 20", "9 30", "jueves 31 13 05 y 15", "31/12 13 05", "2 de enero 10 30", "13 05\n13 15", "sábado 9 10:30"].map(r),
+    ["13:05 13:15", "13:10 13:20 13:30", "13:10 13:20 13:30", "13:05 13:15", "13:05 13:15", "13:50 14:00 14:10", "14:45 15:05", "10:05 10:15", "10:00 10:10 10:20", "09:30", "13:05 13:15", "13:05", "10:30", "13:05 13:15", "10:30"], "formas");
+  eq(["644 79 85 96", "somos 12", "faltan 2", "31/12", "hice 82 y 79", "sábado 9", "3 de enero"].map(r), ["", "", "", "", "", "", ""], "no son horas");
+  eq([["13:05", "13:15"], ["13:10", "13:20"], ["13:05", "13:10"]].map(courseOfTimes), ["ph-abajo", "ph-arriba", null], "campo");
+  const p = (t: string) => { const d = parseRules(t, one); return d.kind === "act" ? d.tees?.map((x) => [x.date, x.courseId, x.times.join(" ")]) : d.kind; };
+  eq([p("13 05 y 13 15"), p("Jueves 13 10 20 y 30"), p("tenemos hora mañana abajo 13 05 y 13 15"), p("Valderrama 10 30"), p("somos 10 15 como mucho")], [[[null, null, "13:05 13:15"]], [["2026-12-31", null, "13:10 13:20 13:30"]], [["2026-12-29", "ph-abajo", "13:05 13:15"]], "ignore", "ignore"], "mensajes");
+  eq(readList("Jueves 13 05 y 13 15\nDiego\nVega", T)!.tees[0].times, ["13:05", "13:15"], "en la cabecera de un listado");
+  eq(["Sí", "si por favor", "Vale, sortea", "que sortee la app", "ok 👍", "no", "no gracias", "sí pero mañana", "si jugamos nos vemos", "sábado"].map(yesNo), ["yes", "yes", "yes", "yes", "yes", "no", "no", null, null, null], "sí o no");
+  eq([2, 3, 4, 5, 6, 7, 8, 9, 11, 12].map(matchCount), [0, 1, 1, 1, 2, 2, 2, 3, 3, 3], "partidos");
+});
 Deno.test("nombres", () => {
   const P = [["diego", "Diego Fernandez Henestrosa", "Diego"], ["vega", "Jorge Vega", "Vega"], ["villa", "Jorge Villavecchia", "Villa"], ["borjae", "Borja Espinosa dl Monteros", "Swinazo"], ["borjar", "Borja de la Rosa", "BdlR"],
     ["dorn", "Fernando D´Ornellas", "Dorn"], ["vic", "Fernando Sainz de Vicuña", "Fernando V."], ["ema", "Emanuele Bonomi", "Ema"], ["jv", "Javier Alarco", "Javier"]].map(([id, name, short]) => ({ id, name, short }));
@@ -92,7 +104,7 @@ Deno.test("listado de salida", () => {
   eq(b.text, "Sábado\n\nDiego\nVega\n\nDomingo\n\nJavier\n\nSábado 9 de enero\n\nVilla", "texto");
   eq(parseList(b.text, T)!.map((a) => a.date + a.who), rows.map((r) => r.date + r.name), "se vuelve a leer igual");
   const c = buildList([{ ...rows[0], booking: true }, rows[1]], T, String, () => ["12:25", "12:35"]); eq(c.text, "Sábado 12:25 y 12:35\n\nDiego (hora)\nVega", "con horas");
-  eq(readList(c.text, T), { actions: [["Diego", true], ["Vega", false]].map(([who, booking]) => ({ type: "signup", who, date: "2027-01-02", courseId: null, shift: null, booking })), tees: [{ date: "2027-01-02", courseId: null, times: ["12:25", "12:35"] }], notes: [] }, "horas: se vuelve a leer igual"); eq(changed(b.sig, c.sig, T), true, "una hora es un cambio");
+  eq(readList(c.text, T), { actions: [["Diego", true], ["Vega", false]].map(([who, booking]) => ({ type: "signup", who, date: "2027-01-02", courseId: null, shift: null, booking })), tees: [{ date: "2027-01-02", courseId: null, times: ["12:25", "12:35"], exact: true }], notes: [] }, "horas: se vuelve a leer igual"); eq(changed(b.sig, c.sig, T), true, "una hora es un cambio");
   const n = buildList(rows.slice(0, 2), T, String, undefined, () => ["Diego: Llego el domingo a las 12:25"]); eq(n.text, "Sábado\n\nDiego\nVega\n\n💬 Diego: Llego el domingo a las 12:25", "con comentarios");
   eq(readList(n.text, T), { ...readList("Sábado\nDiego\nVega", T) }, "los comentarios no se vuelven a leer"); eq(changed(buildList(rows.slice(0, 2), T, String).sig, n.sig, T), true, "un comentario es un cambio");
   eq(changed(b.sig, buildList(rows, "2027-01-03", String).sig, "2027-01-03"), false, "pasar de día no es un cambio"); eq(changed(b.sig, buildList(rows.slice(1), T, String).sig, T), true, "una baja sí");

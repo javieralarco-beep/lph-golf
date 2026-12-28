@@ -2,8 +2,8 @@
 export type Signup = { pid: string; date: string; courseId: string | null; booking: boolean; guest?: boolean };
 /** who: nombre tal como lo escriben, o null si es quien escribe. */
 export type Action = { type: "signup" | "drop"; who: string | null; date: string; courseId: string | null; shift: "m" | "t" | null; booking: boolean };
-/** Horas de salida de un día y campo. */
-export type Tee = { date: string; courseId: string | null; times: string[] };
+/** Horas de salida de un día y campo. date null: no dicen el día. exact: con sus minutos, así que delatan el campo. */
+export type Tee = { date: string | null; courseId: string | null; times: string[]; exact?: boolean };
 /** Comentario para un día. who: de quién es (como lo escriben), o null si es de quien escribe. */
 export type Note = { date: string; who: string | null; text: string };
 export type List = { actions: Action[]; tees: Tee[]; notes: Note[] };
@@ -51,6 +51,43 @@ export function takeTimes(raw: string): { times: string[]; rest: string } {
     .replace(/(?<![\d/.:])(?:salida )?a las (\d{1,2})(?![\d/.:])(?: ?h(?:oras)?\b\.?)?/gi, (m, h) => add(m, +h, "00"));
   return { times: times.sort(), rest };
 }
+
+/** «13 05 y 13 15» → 13:05 y 13:15; «13 10 20 y 30» → 13:10, 13:20 y 13:30. null si no son horas. forced: números escritos con su «:» detrás. */
+function runTimes(n: number[], forced: boolean[]): string[] | null {
+  const out: string[] = []; let h = -1, last = -1;
+  const hour = (i: number) => n[i] >= 7 && n[i] <= 20 && i + 1 < n.length && !forced[i + 1] && n[i + 1] < 60 && n[i + 1] % 5 === 0;
+  for (let i = 0; i < n.length; i++) {
+    const min = h >= 0 && !forced[i] && n[i] < 60 && n[i] % 5 === 0 && n[i] > last, spaced = min && n[i] - last === 10 && n[i + 1] - n[i] === 10;
+    if (hour(i) && (!min || (n[i] === h && !spaced))) { h = n[i]; last = n[++i]; }
+    else if (min) last = n[i]; else return null;
+    out.push(String(h).padStart(2, "0") + ":" + String(last).padStart(2, "0"));
+  }
+  return out.length ? out : null;
+}
+/** Como takeTimes, y además las horas como se escriben en el chat, sin «:». Solo para cabeceras, líneas sueltas y frases, no junto a un nombre. */
+export function readTimes(raw: string): { times: string[]; rest: string; exact: boolean } {
+  const dates: string[] = [], times: string[] = [];
+  let s = raw.replace(/§/g, " ").replace(/([:.h]\d\d)\/(?=\d{1,2}[:.h]\d\d)/gi, "$1 ").replace(new RegExp(`\\b\\d{1,2}(?:/\\d{1,2}(?!\\d)| de (?:${MON.join("|")}))`, "gi"), (m) => `§${dates.push(m) - 1}§`);
+  s = s.replace(/(?<![\d§/.:])(?:a las |las )?\d{1,4}(?:(?:\s*[:.h,;–-]\s*|\s+)(?:y\s+)?(?:a las |las )?\d{1,4})*(?![\d§/])(?:\s?h(?:oras)?\b\.?)?/gi, (m) => {
+    const n: number[] = [], f: boolean[] = [], at: number[] = [];
+    for (const x of m.matchAll(/(\d+)([:.h](?=\d))?/gi)) { if (x[1].length > 2) { n.push(+x[1].slice(0, -2), +x[1].slice(-2)); f.push(true, false); at.push(x.index, x.index); } else { n.push(+x[1]); f.push(!!x[2]); at.push(x.index); } }
+    for (let k = 0; k < 2 && k < n.length; k++) { const t = runTimes(n.slice(k), f.slice(k)); if (t) { times.push(...t); return (k ? m.slice(0, at[k]) : "") + " "; } }   // el primer número puede ser el del día: «jueves 31 13 05»
+    return m; });
+  s = s.replace(/§(\d+)§/g, (_m, k) => dates[+k]);
+  const exact = times.length > 0, t = takeTimes(s);
+  return { times: [...new Set([...times, ...t.times])].sort(), rest: t.rest, exact: exact && !t.times.length };
+}
+/** Puerta de Hierro: las salidas acabadas en 5 son del campo de abajo y las acabadas en 0, del de arriba. Mezcladas, no se sabe. */
+export function courseOfTimes(times: string[]): string | null {
+  const e = [...new Set(times.map((t) => t.slice(-1)))]; return e.length !== 1 ? null : e[0] === "5" ? "ph-abajo" : "ph-arriba"; }
+/** Contestación a «¿sorteo los partidos?». null: no contesta a eso. */
+export function yesNo(raw: string): "yes" | "no" | null {
+  const t = norm(raw);
+  if (/^(?:si+|vale|ok|okey|dale|venga|claro|perfecto|adelante|por favor|porfa|sortea\w*|que sortee|hazlo)(?: (?:si+|vale|ok|por favor|porfa|gracias|claro|dale|venga|sortea\w*|que sortee|sorteo|la app|los partidos|adelante|hazlo|perfecto))*$/.test(t)) return "yes";
+  return /^no+(?: (?:gracias|hace falta|sortees|todavia|aun|por ahora))*$/.test(t) ? "no" : null;
+}
+/** Partidos de 3 y 4 que salen con n jugadores (como split_sizes en la base de datos; con 5 juegan 4). */
+export const matchCount = (n: number) => { if (n === 5) n = 4; if (n < 3) return 0; for (let k = Math.floor(n / 4); k >= 0; k--) if ((n - 4 * k) % 3 === 0) return k + (n - 4 * k) / 3; return 0; };
 
 const NO = /\b(no|ni|nadie|si no|depende|quizas?|igual|creo|duda|a lo mejor|puede que|invitad[oa]s?|con|quien|cuantos|alguien|\?)\b/;
 const DROP = /\b(me borro|borradme|borrame|me doy de baja|dadme de baja|dame de baja|me quito|quitadme|quitame|me desapunto|desapuntadme|desapuntame|me caigo|me bajo)\b/;
@@ -101,17 +138,17 @@ function takeItem(raw: string, times: string[]): Item | null {
 }
 /** Listado del grupo: un día y debajo los nombres. null si el mensaje no tiene esa forma. */
 export function readList(raw: string, today: string): List | null {
-  const blocks: { date: string; courseId: string | null; bare: boolean; names: string[]; times: string[] }[] = [], paren: string[] = [];
+  const blocks: { date: string; courseId: string | null; bare: boolean; names: string[]; times: string[]; exact: boolean }[] = [], paren: string[] = [];
   const put = (s: string) => s.replace(/§(\d+)§/g, (_m, k) => paren[+k]);              // los paréntesis van aparte para no partirlos por sus comas
   raw = raw.replace(/§/g, " ");
   for (const line of raw.split("\n")) {
     if (!line.trim() || line.trim().startsWith(MARK)) continue;                    // comentarios del listado del bot, copiados
-    const t = takeTimes(line), whole = header(t.rest, today), colon = line.search(/:(?!\d)/), pre = !whole && colon > 0 ? takeTimes(line.slice(0, colon)) : null, h = whole ?? (pre ? header(pre.rest, today) : null);
+    const t = readTimes(line), whole = header(t.rest, today), colon = line.search(/:(?!\d)/), pre = !whole && colon > 0 ? readTimes(line.slice(0, colon)) : null, h = whole ?? (pre ? header(pre.rest, today) : null);
     const split = (x: string) => splitNames(x.replace(/\([^)]*\)/g, (m) => ` §${paren.push(m) - 1}§ `));
-    if (h) { blocks.push({ ...h, names: whole ? [] : split(line.slice(colon + 1)), times: whole ? t.times : pre!.times }); continue; }
+    if (h) { blocks.push({ ...h, names: whole ? [] : split(line.slice(colon + 1)), times: whole ? t.times : pre!.times, exact: whole ? t.exact : pre!.exact }); continue; }
     if (!blocks.length) continue;
     const b = blocks[blocks.length - 1];
-    if (t.times.length && !norm(t.rest).replace(/\b(hora|salida)\b/g, " ").replace(FILL, " ").trim()) b.times.push(...t.times); else b.names.push(...split(line));
+    if (t.times.length && !norm(t.rest).replace(/\b(hora|salida)\b/g, " ").replace(FILL, " ").trim()) { b.times.push(...t.times); b.exact = t.exact; } else b.names.push(...split(line));
   }
   if (!blocks.some((b) => b.names.length)) return null;
   // «Sábado … Domingo …» copiado un domingo: ese sábado ya pasó, no es el de la semana que viene
@@ -120,7 +157,7 @@ export function readList(raw: string, today: string): List | null {
     for (const n of b.names) { const it = takeItem(put(n), b.times); if (!it) continue;
       out.actions.push({ type: "signup", who: it.who, date: b.date, courseId: b.courseId, shift: it.shift, booking: it.booking });
       if (it.note) out.notes.push({ date: b.date, who: it.who, text: it.note }); }
-    if (b.times.length) out.tees.push({ date: b.date, courseId: b.courseId, times: [...new Set(b.times)].sort() });
+    if (b.times.length) out.tees.push({ date: b.date, courseId: b.courseId, times: [...new Set(b.times)].sort(), ...(b.exact ? { exact: true } : {}) });
   }
   return out;
 }
@@ -158,8 +195,8 @@ export function pickAnswer(text: string, name: string, options: Person[]): strin
   for (const q of [t, norm(name) + " " + t]) { const f = findPeople(q, options); if (f.length === 1) return f[0]; }
   return null;
 }
-const dayName = (date: string, today: string) => { const d = new Date(date + "T12:00:00Z"), wd = WD_ES[d.getUTCDay()]; return date > addDays(today, 6) ? `${wd} ${d.getUTCDate()} de ${MON[d.getUTCMonth()]}` : wd; };
-const join = (a: string[], last: string) => a.length > 1 ? a.slice(0, -1).join(", ") + ` ${last} ` + a[a.length - 1] : a[0] ?? "";
+export const dayName = (date: string, today: string) => { const d = new Date(date + "T12:00:00Z"), wd = WD_ES[d.getUTCDay()]; return date > addDays(today, 6) ? `${wd} ${d.getUTCDate()} de ${MON[d.getUTCMonth()]}` : wd; };
+export const join = (a: string[], last: string) => a.length > 1 ? a.slice(0, -1).join(", ") + ` ${last} ` + a[a.length - 1] : a[0] ?? "";
 export const question = (name: string, dates: string[], options: string[], today: string) => `¿Qué ${name} se apunta ${join([...dates].sort().map((d) => "el " + dayName(d, today)), "y")}? ¿${join(options, "o")}?`;
 
 /** «pepe garcia» → «Pepe Garcia», respetando mayúsculas ya puestas. */
@@ -176,14 +213,16 @@ function parseOthers(raw: string, s: string): string[] | null {                /
 /** Filtro previo: solo estos mensajes pueden llegar a Claude. */
 const MAYBE = /\b(apunt\w*|borr\w*|desapunt\w*|baja|quit\w*|juego|jugar|juega\w*|jugamos|voy|vamos|vais|cont\w* conmigo|me sumo|sumo|me caigo|me bajo|no puedo|no voy|no llego|me uno|dentro|fuera|presente|plaza|hueco|coger hora|cojo hora|partido)\b|\+ ?\d/;
 
-const TEEWORDS = /\b(tenemos|tengo|hay|cogid[ao]|reservad[ao]|he cogido|hemos cogido|cogi|salimos|salida|hora|jugamos|confirmad[ao]|puesta|puesto|nos han dado)\b/g;
+const TEEWORDS = /\b(tenemos|tengo|hay|cogid[ao]|reservad[ao]|he cogido|hemos cogido|cogi|salimos|salida|hora|jugamos|confirmad[ao]|puesta|puesto|nos han dado|horas|salidas|horarios?|reservas|partidos|puerta de hierro|ph|campo|son|dos|tres|hora de)\b/g;
 /** Una frase: las reglas de parseSay, más la hora de salida y el comentario que lleve detrás («me apunto el sábado, pero llego justo»). */
 export function parseRules(raw: string, c: Ctx): Decision {
   const d = parseSay(raw, c); if (d.kind === "act" || (d.kind === "ask") || raw.length > 300 || raw.includes("?")) return d;
-  const tt = takeTimes(raw), k = takeDays(norm(tt.rest), c.today), cs = takeCourse(k.rest);
-  if (tt.times.length && k.days.length === 1 && cs.n <= 1 && !isOther(cs.courseId)) {
-    if (!cs.rest.replace(TEEWORDS, " ").replace(FILL, " ").trim()) return { kind: "act", actions: [], tees: [{ date: k.days[0], courseId: cs.courseId, times: tt.times }] };
-    const x = parseSay(tt.rest, c); if (x.kind === "act" && !x.list && x.actions.every((a) => a.type === "signup")) return { ...x, tees: [{ date: k.days[0], courseId: cs.courseId, times: tt.times }] };
+  const tt = readTimes(raw), k = takeDays(norm(tt.rest), c.today), cs = takeCourse(k.rest);
+  if (tt.times.length && k.days.length <= 1 && cs.n <= 1 && !isOther(cs.courseId)) {
+    const tee = { date: k.days[0] ?? null, courseId: cs.courseId, times: tt.times, ...(tt.exact ? { exact: true } : {}) };
+    if (!cs.rest.replace(TEEWORDS, " ").replace(FILL, " ").trim()) return tee.date || tt.exact ? { kind: "act", actions: [], tees: [tee] } : d;
+    if (!tee.date) return d;
+    const x = parseSay(tt.rest, c); if (x.kind === "act" && !x.list && x.actions.every((a) => a.type === "signup")) return { ...x, tees: [tee] };
   }
   const cut = /^(.+?)(?:\s*[,.;(\n]\s*|\s+(?=(?:pero|aunque|solo|sólo)\b))(.+)$/isu.exec(raw.trim());
   if (cut && norm(cut[2]) && !/\b(si|depende|quizas?|igual|creo|duda|a lo mejor|puede que|no me apunto|no voy|no puedo|invitad[oa]s?|cena|comida|valderrama|sotogrande)\b/.test(norm(cut[2])) && !takeDays(norm(cut[2]), c.today).days.length) {
@@ -194,7 +233,7 @@ const GOLF = /\b(llego|llegamos|jugar|juego|voy a comer|de reserva|hueco|buggy|m
 /** Días a los que se refiere un comentario del chat: los que nombra o, si habla de su asistencia sin decir el día, el único que hay abierto. [] si es charla. */
 export function commentDays(raw: string, today: string, open: string[], recentDays: string[]): string[] {
   const t = norm(raw), golf = GOLF.test(t);
-  if (raw.length > 300 || raw.includes("?") || /https?:/i.test(raw) || t.split(" ").length < 3 || /\b(valderrama|sotogrande)\b/.test(t) || raw.split("\n").some(isCommand)) return [];
+  if (raw.length > 300 || raw.includes("?") || /https?:/i.test(raw) || /^(?:borra|quita|elimina)\w*\b/.test(t) || t.split(" ").length < 3 || /\b(valderrama|sotogrande)\b/.test(t) || raw.split("\n").some(isCommand)) return [];
   const days = takeDays(t.replace(/\bpor la manana\b/g, " "), today).days;
   if (days.length) return days.length > 3 ? [] : days.filter((d) => open.includes(d));
   return golf && open.length === 1 && recentDays.every((d) => d === open[0]) ? open : [];
