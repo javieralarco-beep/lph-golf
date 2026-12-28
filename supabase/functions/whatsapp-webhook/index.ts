@@ -4,7 +4,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import Anthropic from "npm:@anthropic-ai/sdk@1.25.0";
 import { jsonSchemaOutputFormat } from "npm:@anthropic-ai/sdk@1.25.0/helpers/json-schema";
-import { type Action, checkActions, type Decision, madridDay, norm, parseRules, phoneOf, resolveCourse, type Signup, takeDays } from "./logic.ts";
+import { type Action, checkActions, type Decision, madridDay, norm, parseRules, phoneOf, resolveCourse, type Signup, takeDays, unclearIntent } from "./logic.ts";
 
 const url = Deno.env.get("SUPABASE_URL")!;
 const db = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
@@ -71,9 +71,10 @@ async function handle(m: Msg, cfg: Record<string, string>, write: boolean) {
       jugadores: active.map((p) => ({ pid: p, nombre: players[p].name, corto: players[p].short })), campos: Object.keys(courses).filter((x) => courses[x].enabled !== false).map((x) => ({ courseId: x, nombre: courses[x].name })),
       apuntados: signups.map((s) => ({ pid: s.pid, date: s.date, courseId: s.courseId })),
       conversacion: [...recent].reverse().map((r: Any) => ({ cuando: r.at, quien: r.name, texto: r.text })), ultimo_mensaje: m.text });
-    if (!c) return { source: "sin Claude", kind: "ignore" };
-    if (c.intent === "none") return { source, kind: "ignore" };
+    if (!c && !unclearIntent(m.text)) return { source: "sin Claude", kind: "ignore" };
+    if (c?.intent === "none") return { source, kind: "ignore" };
     if (!me) d = { kind: "ask", why: "phone" };
+    else if (!c) { d = { kind: "ask", why: "unclear" }; question = "Escríbelo con el día, por ejemplo «me apunto el sábado» o «me borro del sábado». Los invitados se añaden en la app."; }
     else if (c.intent === "act" && checkActions(c.actions, me, today, new Set(active), new Set(Object.keys(courses)))) d = { kind: "act", actions: c.actions };
     else { d = { kind: "ask", why: "unsure" }; question = c.question.slice(0, 300); }
   }

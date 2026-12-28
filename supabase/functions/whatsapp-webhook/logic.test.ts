@@ -1,4 +1,4 @@
-import { checkActions, type Ctx, madridDay, norm, parseRules, resolveCourse, takeDays } from "./logic.ts";
+import { checkActions, type Ctx, madridDay, norm, parseRules, resolveCourse, takeDays, unclearIntent } from "./logic.ts";
 const eq = (a: unknown, b: unknown, m: string) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(`${m}: ${x} ≠ ${y}`); };
 const T = "2026-12-28";                                                    // lunes
 const su = (pid: string, date: string, courseId: string | null = "ph-abajo") => ({ pid, date, courseId, booking: false });
@@ -32,6 +32,7 @@ Deno.test("dudas: nunca actúa por reglas", () => {
   eq(k("me apunto el sábado", { ...one, me: null }), "ask:phone", "teléfono desconocido");
 });
 Deno.test("auxiliares", () => {
+  eq(["me apunto", "me apunto el sábado con un invitado", "me apunto a la cena", "no me apunto", "¿me apunto?", "voy"].map(unclearIntent), [true, true, false, false, false, false], "sin Claude");
   eq(takeDays(norm("el miércoles 30 o el 31/12"), T).days, ["2026-12-31", "2026-12-30"], "días");
   eq(takeDays("sabado", "2027-01-02").days, ["2027-01-02"], "hoy es sábado");
   eq(madridDay(Date.parse("2026-12-28T23:30:00Z")), "2026-12-29", "zona horaria");

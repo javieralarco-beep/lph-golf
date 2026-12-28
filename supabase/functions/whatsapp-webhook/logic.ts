@@ -71,6 +71,12 @@ export function parseRules(raw: string, c: Ctx): Decision {
   return { kind: "act", actions: days.map((date) => ({ type: drop ? "drop" : "signup", pid: c.me!, date, courseId, shift, booking })) };
 }
 
+/** Quiere apuntarse o borrarse pero las reglas no saben qué hacer (sin Claude): se le pide que lo diga con el día. */
+export function unclearIntent(raw: string): boolean {
+  const t = norm(raw);
+  return raw.length <= 200 && !raw.includes("?") && (STRONG.test(t) || DROP.test(t)) && !/\b(no|cen\w*|com(?:ida|er|emos)|copas?|padel|viaje|chat|grupo)\b/.test(t);
+}
+
 /** Comprueba lo que propone Claude: solo datos que existen, y bajas únicamente de quien escribe. */
 export function checkActions(a: Action[], me: string, today: string, pids: Set<string>, courses: Set<string>): boolean {
   return a.length > 0 && a.length <= 4 && a.every((x) => (x.type === "signup" || x.pid === me) && pids.has(x.pid) &&
