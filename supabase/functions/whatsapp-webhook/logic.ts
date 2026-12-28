@@ -173,7 +173,7 @@ export function readResults(raw: string, today: string): Results | null {
     const t = norm(line).replace(/\b(?:resultados?|stableford|puntos|partido|tarjetas?)\b/g, " "), past = /\bayer\b/.test(t) ? addDays(today, -1) : null, h = past ? null : header(t, today);
     if (past || h) { date = past ?? (h!.bare && h!.date > today ? addDays(h!.date, -7) : h!.date); continue; }      // «domingo» escrito el lunes es el de ayer
     const got: Results["rows"] = []; let bad = false;
-    const rest = line.replace(/\([^)]*\)/g, " ").replace(/^\s*\d{1,2}\s*[.)ºª-]+\s*/, "").replace(ROW, (_m, n, v) => { const who = cleanName(n.replace(/^y\s+/i, "")); if (who) got.push({ who, pts: +v }); else bad = true; return " "; });
+    const rest = line.replace(/\([^)]*\)/g, " ").replace(/^\s*\d{1,2}\s*[.)ºª-]+\s*/, "").replace(ROW, (_m, n, v) => { const who = cleanName(n.replace(/^y\s+/i, "")); if (who && !WD.includes(norm(who).split(" ")[0])) got.push({ who, pts: +v }); else bad = true; return " "; });
     if (!bad && !/[\p{L}\d€$%+]/u.test(rest.replace(/\by\b/gi, " "))) rows.push(...got);
   }
   // un listado de handicaps tiene la misma forma, pero con números bajos
