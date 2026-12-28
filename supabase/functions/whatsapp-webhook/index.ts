@@ -6,7 +6,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import Anthropic from "npm:@anthropic-ai/sdk@1.25.0";
 import { jsonSchemaOutputFormat } from "npm:@anthropic-ai/sdk@1.25.0/helpers/json-schema";
-import { type Action, buildList, changed, checkActions, type Decision, findPeople, isCommand, isNick, isOther, labels, madridDay, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, resolveCourse, type Signup, takeDays, unclearIntent } from "./logic.ts";
+import { type Action, buildList, changed, checkActions, commentDays, type Decision, findPeople, isCommand, isNick, isOther, labels, madridDay, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, resolveCourse, type Signup, takeDays, type Tee, unclearIntent } from "./logic.ts";
 
 const url = Deno.env.get("SUPABASE_URL")!;
 const db = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, { auth: { persistSession: false } });
@@ -54,11 +54,45 @@ async function askClaude(input: unknown): Promise<{ intent: string; actions: Act
 type Msg = { id_message: string; at: string; phone: string | null; name: string; text: string };
 /** Nombre con varios candidatos ese día. ids: p:jugador o c:invitado común. */
 type Asked = { name: string; date: string; courseId: string | null; ids: string[]; at: string; sent: boolean; done: boolean };
-type World = { today: string; players: Record<string, Any>; courses: Record<string, Any>; games: Record<string, Any>; days: Record<string, Any>; commons: Record<string, Any>; guests: Record<string, Any>; sg: Record<string, Any>; phones: Record<string, string>; recent: Msg[]; dropped: Set<string>; nicks: Record<string, string>; asked: Asked[]; notes: { text: string; quote: string }[]; write: boolean };
+type World = { today: string; players: Record<string, Any>; courses: Record<string, Any>; games: Record<string, Any>; days: Record<string, Any>; commons: Record<string, Any>; guests: Record<string, Any>; sg: Record<string, Any>; phones: Record<string, string>; recent: Msg[]; dropped: Set<string>; nicks: Record<string, string>; asked: Asked[]; notes: { text: string; quote: string }[]; comments: Record<string, Any>; seen: Set<string>; write: boolean };
 const people = (m: Record<string, Any>): Person[] => Object.entries(m).filter(([, x]) => x.active !== false).map(([id, x]) => ({ id, name: x.name || "", short: x.short }));
 /** Persona y día, igual para jugadores e invitados (el id de un invitado cambia cada día). */
 const keyOf = (w: World, s: Any) => s.date + "|" + (s.guest ? norm(w.guests[s.pid]?.name ?? s.pid) : s.pid);
 const listed = (w: World) => Object.values(w.sg).filter((s: Any) => s.date >= w.today && !isOther(s.courseId) && (w.players[s.pid] || w.guests[s.pid])) as Any[];
+
+const canBook = (w: World, s: Any) => !w.days[s.date]?.noBooking && (!s.courseId || s.courseId.startsWith("ph-"));
+const isLive = (g: Any) => g.draw === "directo" || g.draw === "tarjeta";       // partidas sueltas, no los partidos del día
+const teeId = (date: string, c: string | null) => date + "_" + (c || "");
+/** Horas de salida de un día y campo: las de los partidos ya generados o, si no hay, las previstas. */
+function teesOf(w: World, date: string, c: string | null): string[] {
+  const plan: string[] = w.days[teeId(date, c)]?.teeTimes || [], gs = Object.values(w.games).filter((g: Any) => g.date === date && (g.courseId || null) === c && g.status === "playing" && !isLive(g)).sort((a: Any, b: Any) => (a.order || 0) - (b.order || 0));
+  return gs.length ? [...new Set(gs.map((g: Any, i) => g.teeTime === undefined ? plan[i] : g.teeTime).filter(Boolean) as string[])].sort() : plan;
+}
+/** Hora de salida escrita en el chat. En un listado copiado no vuelve a poner una que ya se cambió en la app. */
+async function setTees(w: World, t: Tee, by: string, fromList: boolean, say: (t: string) => void) {
+  if (t.date < w.today || isOther(t.courseId)) return;
+  const c = resolveCourse(t.courseId, t.date, listed(w) as Signup[]), cur: string[] = w.days[teeId(t.date, c)]?.teeTimes || [], shown = teesOf(w, t.date, c);
+  const times = fromList ? t.times.filter((x) => shown.includes(x) || !w.seen.has(`${t.date}|t|${c}|${x}`)) : t.times;
+  if (times.every((x) => shown.includes(x))) return;
+  if (Object.values(w.games).some((g: Any) => g.date === t.date && (g.courseId || null) === c && g.status === "playing" && !isLive(g) && g.teeTime !== undefined)) return say("los partidos ya tienen su hora en la app");
+  const games = Math.max(1, Math.ceil(listed(w).filter((s) => s.date === t.date && (s.courseId || null) === c).length / 4));
+  const next = (fromList || cur.length + times.length > games ? times : [...new Set([...cur, ...times])]).sort(), data = { date: t.date, courseId: c, teeTimes: next, by, at: Date.now() };
+  if (w.write) ok(await db.from("docs").upsert({ col: "days", id: teeId(t.date, c), data }, { onConflict: "col,id" }));
+  w.days[teeId(t.date, c)] = data; say("salida " + next.join(" y "));
+}
+/** Comentario del chat, al día de la app. Una sola vez aunque se vuelva a copiar o se borre en la app. */
+async function comment(w: World, m: Msg, date: string, by: string | null, name: string, raw: string, say: (t: string) => void) {
+  const mine = listed(w).filter((s) => s.date === date), key = `${date}|c|${by ?? norm(name)}|${norm(raw)}`; if (date < w.today || !mine.length || w.seen.has(key)) return;
+  const text = ((by ? "" : name + ": ") + raw.replace(/\s+/g, " ").trim()).slice(0, 300), id = `${date}_wa${m.id_message}${Object.keys(w.comments).length}`;
+  const data = { date, courseId: mine.find((s) => s.pid === by)?.courseId ?? resolveCourse(null, date, mine) ?? mine[0].courseId ?? null, text, by: by ?? "admin", at: Date.parse(m.at), via: "whatsapp" };
+  if (w.write) ok(await db.from("docs").insert({ col: "notes", id, data })); w.comments[id] = data; w.seen.add(key); say("comentario");
+}
+/** Un mensaje que no apunta a nadie puede ser un comentario sobre un día con partido. */
+async function chat(w: World, m: Msg, me: string | null, said: string, recentDays: string[]): Promise<Any> {
+  const res: string[] = [];
+  for (const d of commentDays(m.text, said, [...new Set(listed(w).map((s) => s.date))], recentDays)) await comment(w, m, d, me, m.name, m.text, (t) => res.push(`${d}: ${t}`));
+  return res.length ? { source: "comentario", res } : null;
+}
 
 /** Aplica un mensaje. Devuelve lo hecho o dudado (para el registro), o null si no iba de apuntarse. */
 async function apply(m: Msg, w: World): Promise<Any> {
@@ -75,10 +109,10 @@ async function apply(m: Msg, w: World): Promise<Any> {
       apuntados: signups.map((s) => ({ quien: w.players[s.pid]?.name ?? w.guests[s.pid]?.name, date: s.date })),
       conversacion: before.map((r) => ({ cuando: r.at, quien: r.name, texto: r.text })), ultimo_mensaje: m.text });
     source = c ? "claude" : "sin Claude";
-    if (c ? c.intent === "none" : !unclearIntent(m.text)) return null;
+    if (c ? c.intent === "none" : !unclearIntent(m.text)) return await chat(w, m, me, said, recentDays);
     d = c?.intent === "act" && checkActions(c.actions, w.today, new Set(Object.keys(w.courses))) ? { kind: "act", actions: c.actions } : { kind: "ask", why: "no está claro" };
   }
-  if (d.kind === "ignore") return null;
+  if (d.kind === "ignore") return await chat(w, m, me, said, recentDays);
   if (d.kind !== "act") { const phone = d.kind === "ask" && d.why === "phone"; ask(w, m, phone ? "phone" : "unclear"); return { source, duda: phone ? "teléfono sin jugador" : "no está claro" }; }
 
   const res: string[] = [];
@@ -97,6 +131,11 @@ async function apply(m: Msg, w: World): Promise<Any> {
     }
     if (p.length === 1 && !w.nicks[p[0]] && isNick(a.who, people(w.players).find((x) => x.id === p[0])!)) w.nicks[p[0]] = name;   // en el listado sale como le llaman en el grupo
     await enroll(w, a, ids.length ? target(w, ids[0]) : { guest: { name, hcp: null } }, me, !!d.list, say);   // desconocido: invitado con el handicap pendiente
+  }
+  for (const t of d.tees ?? []) await setTees(w, t, me ?? "admin", !!d.list, (x) => res.push(`${t.date}: ${x}`));
+  for (const n of d.notes ?? []) {
+    const p = n.who === null ? [] : findPeople(n.who, people(w.players)); if (n.who !== null && p.length > 1) continue;
+    await comment(w, m, n.date, n.who === null ? me : p[0] ?? null, n.who === null ? m.name : niceName(n.who), n.text, (x) => res.push(`${n.date} ${n.who ?? m.name}: ${x}`));
   }
   return res.length ? { source, res } : null;
 }
@@ -121,7 +160,7 @@ async function enroll(w: World, a: Action, t: Target, me: string | null, fromLis
   }
   for (const q of w.asked) if (q.date === a.date && q.ids.includes(pid ? "p:" + pid : "c:" + guest.cg)) q.done = true;   // ya se sabe quién era
   if (cur) {
-    if (a.booking && !cur.booking && !w.days[a.date]?.noBooking && (!cur.courseId || cur.courseId.startsWith("ph-"))) {
+    if (a.booking && !cur.booking && canBook(w, cur) && !(fromList && w.seen.has(`${a.date}|h|${person}`))) {
       const data = { ...cur, booking: true }; if (w.write) ok(await db.from("docs").update({ data }).eq("col", "signups").eq("id", a.date + "_" + pid)); w.sg[a.date + "_" + pid!] = data; say("coge hora"); }
     return;
   }
@@ -130,9 +169,9 @@ async function enroll(w: World, a: Action, t: Target, me: string | null, fromLis
   const by = me ?? "admin", now = Date.now();
   if (guest) { pid = "g_" + now.toString(36) + Math.random().toString(36).slice(2, 6); const g = { ...guest, date: a.date, by, at: now, via: "whatsapp" };
     if (w.write) ok(await db.from("docs").insert({ col: "guests", id: pid, data: g })); w.guests[pid] = g; }
-  const courseId = resolveCourse(a.courseId, a.date, listed(w) as Signup[]), canBook = !w.days[a.date]?.noBooking && (!courseId || courseId.startsWith("ph-"));
+  const courseId = resolveCourse(a.courseId, a.date, listed(w) as Signup[]);
   const last = Math.max(0, ...listed(w).filter((s) => s.date === a.date).map((s) => Number(s.at) || 0));                 // detrás de los que ya estaban, en el orden del mensaje
-  const data = { date: a.date, pid, booking: a.booking && canBook, courseId, shift: a.shift, at: Math.max(now, last + 1), by, via: "whatsapp", ...(guest ? { guest: true } : {}) };
+  const data = { date: a.date, pid, booking: a.booking && canBook(w, { date: a.date, courseId }), courseId, shift: a.shift, at: Math.max(now, last + 1), by, via: "whatsapp", ...(guest ? { guest: true } : {}) };
   if (w.write) ok(await db.rpc("wa_signup", { p_id: a.date + "_" + pid, p_data: data }));
   w.sg[a.date + "_" + pid] = data; say(guest ? (guest.cg ? "alta, invitado común" : "alta, invitado con handicap pendiente") : "alta");
 }
@@ -165,10 +204,12 @@ async function tick(force = false): Promise<Any> {
   try {
     const cfg = await config(), today = madridDay(Date.now()), write = cfg.mode === "on";
     if (cfg.mode === "off" || !cfg.group_id) return { off: true };
-    const [players, courses, games, days, commons, guests, sg, phones, recent] = await Promise.all([docs("players"), docs("courses"), docs("games"), docs("days"), docs("commons"), docs("guests"), docs("signups"),
+    const [players, courses, games, days, commons, guests, sg, comments, phones, recent] = await Promise.all([docs("players"), docs("courses"), docs("games"), docs("days"), docs("commons"), docs("guests"), docs("signups"), docs("notes"),
       db.from("wa_phones").select("phone,pid").then(ok), db.from("wa_recent").select("*").order("at").order("id_message").then(ok)]) as Any[];
     const future = (o: string[]) => o.filter((k) => k.slice(0, 10) >= today);
-    const w: World = { today, players, courses, games, days, commons, guests, sg, phones: Object.fromEntries(phones.map((p: Any) => [p.phone, p.pid])), recent, dropped: new Set(future(parse(cfg.dropped, []))), nicks: parse(cfg.nicks, {}), asked: parse(cfg.asked, []).filter((q: Asked) => q.date >= today), notes: [], write };
+    const w: World = { today, players, courses, games, days, commons, guests, sg, phones: Object.fromEntries(phones.map((p: Any) => [p.phone, p.pid])), recent, dropped: new Set(future(parse(cfg.dropped, []))), nicks: parse(cfg.nicks, {}), asked: parse(cfg.asked, []).filter((q: Asked) => q.date >= today), notes: [], comments, seen: new Set(future(parse(cfg.seen, []))), write };
+    const remember = () => { for (const s of listed(w)) { if (s.booking) w.seen.add(`${s.date}|h|${keyOf(w, s)}`); const c = s.courseId || null; for (const t of teesOf(w, s.date, c)) w.seen.add(`${s.date}|t|${c}|${t}`); } };
+    remember();
     const now = new Set(listed(w).map((s) => keyOf(w, s)));
     for (const k of future(parse(cfg.snapshot, []))) if (!now.has(k)) w.dropped.add(k);     // estaba en el listado anterior y le han dado de baja en la app
     for (const k of now) w.dropped.delete(k);
@@ -177,13 +218,14 @@ async function tick(force = false): Promise<Any> {
       if (r) ok(await db.from("wa_log").upsert({ id_message: m.id_message, at: m.at, phone: m.phone, name: m.name, text: m.text, source: r.source, result: { ...r, mode: cfg.mode } }));
       ok(await db.from("wa_recent").update({ processed: true }).eq("id_message", m.id_message));
     }
-    const rows = listed(w).map((s) => ({ date: s.date, courseId: courses[s.courseId] ? s.courseId : null, at: s.at || 0, key: keyOf(w, s), name: (w.guests[s.pid] ? w.guests[s.pid].short || w.guests[s.pid].name : w.nicks[s.pid] || players[s.pid].short || players[s.pid].name).trim() }));
-    const { text, sig } = buildList(rows, today, (id) => courses[id].name), diff = changed(parse(cfg.last_sent, {}), sig, today);
+    const rows = listed(w).map((s) => ({ date: s.date, courseId: courses[s.courseId] ? s.courseId : null, at: s.at || 0, booking: !!s.booking && canBook(w, s), key: keyOf(w, s), name: (w.guests[s.pid] ? w.guests[s.pid].short || w.guests[s.pid].name : w.nicks[s.pid] || players[s.pid].short || players[s.pid].name).trim() }));
+    const { text, sig } = buildList(rows, today, (id) => courses[id].name, (d, c) => teesOf(w, d, c)), diff = changed(parse(cfg.last_sent, {}), sig, today);
     const pend = w.asked.filter((q) => !q.sent && !q.done), questions = [...new Set(pend.map((q) => norm(q.name)))].map((n) => { const qs = pend.filter((q) => norm(q.name) === n);
       return { qs, text: question(qs[0].name, qs.map((q) => q.date), labels(optionsOf(w, qs[0].ids)), today) }; });
     await setCfg("preview", [...questions.map((q) => q.text), ...w.notes.map((n) => n.text), text].join("\n\n"));
     if (!write) return { mode: cfg.mode, text, changed: diff, questions: questions.map((q) => q.text) };
     await setCfg("nicks", JSON.stringify(w.nicks)); await setCfg("asked", JSON.stringify(w.asked));
+    remember(); await setCfg("seen", JSON.stringify([...w.seen]));
     await setCfg("dropped", JSON.stringify([...w.dropped])); await setCfg("snapshot", JSON.stringify(listed(w).map((s) => keyOf(w, s))));
     for (const q of questions) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: q.text });
       for (const x of q.qs) { x.sent = true; x.at = new Date().toISOString(); } await setCfg("asked", JSON.stringify(w.asked)); }

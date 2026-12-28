@@ -2,7 +2,12 @@
 export type Signup = { pid: string; date: string; courseId: string | null; booking: boolean; guest?: boolean };
 /** who: nombre tal como lo escriben, o null si es quien escribe. */
 export type Action = { type: "signup" | "drop"; who: string | null; date: string; courseId: string | null; shift: "m" | "t" | null; booking: boolean };
-export type Decision = { kind: "act"; actions: Action[]; list?: boolean } | { kind: "ask"; why: string } | { kind: "ignore" } | { kind: "claude" };
+/** Horas de salida de un día y campo. */
+export type Tee = { date: string; courseId: string | null; times: string[] };
+/** Comentario para un día. who: de quién es (como lo escriben), o null si es de quien escribe. */
+export type Note = { date: string; who: string | null; text: string };
+export type List = { actions: Action[]; tees: Tee[]; notes: Note[] };
+export type Decision = { kind: "act"; actions: Action[]; tees?: Tee[]; notes?: Note[]; list?: boolean } | { kind: "ask"; why: string } | { kind: "ignore" } | { kind: "claude" };
 export type Ctx = { me: string | null; today: string; signups: Signup[]; recentDays: string[] };   // recentDays: días de los que se ha hablado hace poco
 
 export const norm = (s: string) => s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9+/ ]+/g, " ").replace(/\s+/g, " ").trim();
@@ -38,13 +43,22 @@ export function takeDays(t: string, today: string): { days: string[]; rest: stri
   return { days, rest: r.replace(/\s+/g, " ").trim() };
 }
 
+/** Horas de salida (12:25, 12.25, 12h25, «a las 10») y el texto sin ellas. Solo horas de jugar al golf: de 7 a 20. */
+export function takeTimes(raw: string): { times: string[]; rest: string } {
+  const times: string[] = [], add = (m: string, h: number, mm: string) => { if (h < 7 && !/[:.h]/.test(m)) h += 12; if (h < 7 || h > 20) return m; const v = String(h).padStart(2, "0") + ":" + mm; if (!times.includes(v)) times.push(v); return " "; };
+  const pre = "(?:(?:hora de )?salida:? )?(?:hora:? )?(?:a las? |las )?";
+  const rest = raw.replace(new RegExp(`(?<![\\d/.:])${pre}(\\d{1,2})[:.h]([0-5]\\d)(?![\\d/.:])(?: ?h(?:oras)?\\b\\.?)?`, "gi"), (m, h, mm) => add(m, +h, mm))
+    .replace(/(?<![\d/.:])(?:salida )?a las (\d{1,2})(?![\d/.:])(?: ?h(?:oras)?\b\.?)?/gi, (m, h) => add(m, +h, "00"));
+  return { times: times.sort(), rest };
+}
+
 const NO = /\b(no|ni|nadie|si no|depende|quizas?|igual|creo|duda|a lo mejor|puede que|invitad[oa]s?|con|quien|cuantos|alguien|\?)\b/;
 const DROP = /\b(me borro|borradme|borrame|me doy de baja|dadme de baja|dame de baja|me quito|quitadme|quitame|me desapunto|desapuntadme|desapuntame|me caigo|me bajo)\b/;
 const STRONG = /\b((?:yo )?me apunto|apuntadme|apuntame|contad conmigo|cuenta conmigo|contar conmigo)\b/;
 const WEAK = /(^| )(yo voy|voy|yo juego|juego|yo|\+ ?1|me sumo|presente)(?= |$)/;
-const BOOK = /\b(?:y )?(?:yo )?(?:cojo|voy a coger|pongo) (?:la )?hora\b/;
+const BOOK = /\b(?:y )?(?:yo )?(?:cojo|voy a coger|pongo|he cogido|he puesto|ya tengo) (?:la )?hora\b/;
 const FILL = /\b(yo|tambien|gracias|por favor|porfa|al|a|el|en|para|y|ok|vale|hola|buenas|buenos dias|buenas tardes|chicos|señores|partido|golf|lista|la|del|de|si|ahi|abrazos?|un|saludos)\b/g;
-const NOTNAME = /\b(hora|campo|falta\w*|libres?|plazas?|nadie|quien|jugamos|jugar|partidos?|gracias|salidas?|listas?|listado|apunta\w*|hola|buen[oa]s|cen\w*|comida|comer|copas?|clase|torneo|viaje|app|lluvia|llueve|creo|igual|duda|seguro|no|yo|la|el|los|las|un|una|que|con|para|hoy|manana|todos|ok|vale|perfecto|genial)\b/;
+const NOTNAME = /\b(hora|coger|poner|pedir|lleg\w*|tarde|solo|pued[eo]\w*|si|antes|despues|pero|por|sobre|campo|falta\w*|libres?|plazas?|nadie|quien|jugamos|jugar|partidos?|gracias|salidas?|listas?|listado|apunta\w*|hola|buen[oa]s|cen\w*|comida|comer|copas?|clase|torneo|viaje|app|lluvia|llueve|creo|igual|duda|seguro|no|yo|la|el|los|las|un|una|que|con|para|hoy|manana|todos|ok|vale|perfecto|genial)\b/;
 const words = (s: string) => s.match(/[\p{L}\p{M}´'’]+/gu) ?? [];
 
 /** Una línea de un listado → nombre limpio, o null si no parece un nombre. */
@@ -66,20 +80,49 @@ function header(line: string, today: string) {
   const c = takeCourse(d.rest);
   return c.n <= 1 && !c.rest.replace(FILL, " ").trim() ? { date: d.days[0], courseId: c.courseId, bare: !/\d|hoy|manana/.test(t) } : null;
 }
+type Item = { who: string; booking: boolean; shift: "m" | "t" | null; note: string | null };
+/** «Javier (hora)», «Diego (llega tarde)», «Vega - solo por la mañana»: el nombre y lo que lleva al lado. */
+function takeItem(raw: string, times: string[]): Item | null {
+  const extra: string[] = [], dash = /^(.*\p{L}.*?)\s+[-–]\s+(.+)$/u.exec(raw.replace(/\(([^)]*)\)/g, (_m, x) => { extra.push(x); return " "; }));
+  let s = dash ? dash[1] : raw.replace(/\([^)]*\)/g, " "); if (dash) extra.push(dash[2]);
+  let booking = false, shift: "m" | "t" | null = null; const notes: string[] = [];
+  const HORA = /(?:\b(?:coge|pone|cojo|pongo|con) (?:la )?)?\bhora\b:?/gi, falta = /\b(falta|sin|no|quien|coger|poner|pedir)\b/.test(norm(s));
+  if (!falta && /\bhora\b/i.test(s)) { const t = takeTimes(s); times.push(...t.times); booking = !t.times.length || HORA.test(t.rest); s = t.rest.replace(HORA, " "); }
+  else { const t = takeTimes(s); if (t.times.length && cleanName(t.rest)) { times.push(...t.times); s = t.rest; } }
+  for (const x of extra) {
+    const t = takeTimes(x), n = norm(t.rest.replace(HORA, " ")), sh = /^(?:solo )?(?:por )?(?:la |de )?(manana|tarde)$/.exec(n);
+    if (sh) shift = sh[1] === "tarde" ? "t" : "m";
+    else if (!n) { times.push(...t.times); if (/\bhora\b/i.test(t.times.length ? t.rest : x)) booking = true; }
+    else if (!/^(?:inv\w*|\d+|hcp \d+)$/.test(n)) notes.push(x.trim());
+  }
+  const who = cleanName(s); return who ? { who, booking, shift, note: notes.join(". ") || null } : null;
+}
 /** Listado del grupo: un día y debajo los nombres. null si el mensaje no tiene esa forma. */
-export function parseList(raw: string, today: string): Action[] | null {
-  const blocks: { date: string; courseId: string | null; bare: boolean; names: string[] }[] = [];
+export function readList(raw: string, today: string): List | null {
+  const blocks: { date: string; courseId: string | null; bare: boolean; names: string[]; times: string[] }[] = [], paren: string[] = [];
+  const put = (s: string) => s.replace(/§(\d+)§/g, (_m, k) => paren[+k]);              // los paréntesis van aparte para no partirlos por sus comas
+  raw = raw.replace(/§/g, " ");
   for (const line of raw.split("\n")) {
     if (!line.trim()) continue;
-    const colon = line.indexOf(":"), h = header(line, today) ?? (colon > 0 ? header(line.slice(0, colon), today) : null);
-    if (h) { blocks.push({ ...h, names: colon > 0 ? splitNames(line.slice(colon + 1)) : [] }); continue; }
-    if (blocks.length) blocks[blocks.length - 1].names.push(...splitNames(line));
+    const t = takeTimes(line), whole = header(t.rest, today), colon = line.search(/:(?!\d)/), pre = !whole && colon > 0 ? takeTimes(line.slice(0, colon)) : null, h = whole ?? (pre ? header(pre.rest, today) : null);
+    const split = (x: string) => splitNames(x.replace(/\([^)]*\)/g, (m) => ` §${paren.push(m) - 1}§ `));
+    if (h) { blocks.push({ ...h, names: whole ? [] : split(line.slice(colon + 1)), times: whole ? t.times : pre!.times }); continue; }
+    if (!blocks.length) continue;
+    const b = blocks[blocks.length - 1];
+    if (t.times.length && !norm(t.rest).replace(/\b(hora|salida)\b/g, " ").replace(FILL, " ").trim()) b.times.push(...t.times); else b.names.push(...split(line));
   }
   if (!blocks.some((b) => b.names.length)) return null;
   // «Sábado … Domingo …» copiado un domingo: ese sábado ya pasó, no es el de la semana que viene
-  return blocks.filter((b, i) => !(b.bare && blocks.slice(i + 1).some((x) => x.bare && x.date < b.date)))
-    .flatMap((b) => b.names.map(cleanName).filter((n): n is string => !!n).map((who) => ({ type: "signup" as const, who, date: b.date, courseId: b.courseId, shift: null, booking: false })));
+  const out: List = { actions: [], tees: [], notes: [] };
+  for (const b of blocks.filter((b, i) => !isOther(b.courseId) && !(b.bare && blocks.slice(i + 1).some((x) => x.bare && x.date < b.date)))) {
+    for (const n of b.names) { const it = takeItem(put(n), b.times); if (!it) continue;
+      out.actions.push({ type: "signup", who: it.who, date: b.date, courseId: b.courseId, shift: it.shift, booking: it.booking });
+      if (it.note) out.notes.push({ date: b.date, who: it.who, text: it.note }); }
+    if (b.times.length) out.tees.push({ date: b.date, courseId: b.courseId, times: [...new Set(b.times)].sort() });
+  }
+  return out;
 }
+export const parseList = (raw: string, today: string): Action[] | null => readList(raw, today)?.actions ?? null;
 
 /** «envíalo a la app», «manda el listado»… en una línea suelta: pasar lo del chat a la app y mandar el listado ya. */
 const CMD = /^(?:por favor )?(?:envia\w*|manda\w*|pasa\w*)(?: (?:el listado|la lista|todo))?(?: (?:a la app|al chat|al grupo))?(?: (?:por favor|porfa|gracias))?$/;
@@ -131,11 +174,35 @@ function parseOthers(raw: string, s: string): string[] | null {                /
 /** Filtro previo: solo estos mensajes pueden llegar a Claude. */
 const MAYBE = /\b(apunt\w*|borr\w*|desapunt\w*|baja|quit\w*|juego|jugar|juega\w*|jugamos|voy|vamos|vais|cont\w* conmigo|me sumo|sumo|me caigo|me bajo|no puedo|no voy|no llego|me uno|dentro|fuera|presente|plaza|hueco|coger hora|cojo hora|partido)\b|\+ ?\d/;
 
+const TEEWORDS = /\b(tenemos|tengo|hay|cogid[ao]|reservad[ao]|he cogido|hemos cogido|cogi|salimos|salida|hora|jugamos|confirmad[ao]|puesta|puesto|nos han dado)\b/g;
+/** Una frase: las reglas de parseSay, más la hora de salida y el comentario que lleve detrás («me apunto el sábado, pero llego justo»). */
 export function parseRules(raw: string, c: Ctx): Decision {
+  const d = parseSay(raw, c); if (d.kind === "act" || (d.kind === "ask") || raw.length > 300 || raw.includes("?")) return d;
+  const tt = takeTimes(raw), k = takeDays(norm(tt.rest), c.today), cs = takeCourse(k.rest);
+  if (tt.times.length && k.days.length === 1 && cs.n <= 1 && !isOther(cs.courseId)) {
+    if (!cs.rest.replace(TEEWORDS, " ").replace(FILL, " ").trim()) return { kind: "act", actions: [], tees: [{ date: k.days[0], courseId: cs.courseId, times: tt.times }] };
+    const x = parseSay(tt.rest, c); if (x.kind === "act" && !x.list && x.actions.every((a) => a.type === "signup")) return { ...x, tees: [{ date: k.days[0], courseId: cs.courseId, times: tt.times }] };
+  }
+  const cut = /^(.+?)(?:\s*[,.;(\n]\s*|\s+(?=(?:pero|aunque|solo|sólo)\b))(.+)$/isu.exec(raw.trim());
+  if (cut && norm(cut[2]) && !/\b(si|depende|quizas?|igual|creo|duda|a lo mejor|puede que|no me apunto|no voy|no puedo|invitad[oa]s?|cena|comida|valderrama|sotogrande)\b/.test(norm(cut[2])) && !takeDays(norm(cut[2]), c.today).days.length) {
+    const x = parseSay(cut[1], c); if (x.kind === "act" && !x.list) return { ...x, notes: [...new Set(x.actions.map((a) => a.date))].map((date) => ({ date, who: null, text: raw.trim() })) }; }
+  return d;
+}
+const GOLF = /\b(golf|llego|llegamos|llega|salida|jugar|juego|jugamos|comer|comida|reserva|hueco|buggy|campo|partido|retras\w*|bolas)\b/;
+/** Días a los que se refiere un comentario del chat: los que nombra o, si habla de golf sin decir el día, el único que hay abierto. [] si es charla. */
+export function commentDays(raw: string, today: string, open: string[], recentDays: string[]): string[] {
+  const t = norm(raw), golf = GOLF.test(t);
+  if (raw.length > 300 || raw.includes("?") || /https?:/i.test(raw) || t.split(" ").length < 3 || /\b(valderrama|sotogrande)\b/.test(t) || raw.split("\n").some(isCommand)) return [];
+  const days = takeDays(t.replace(/\bpor la manana\b/g, " "), today).days;
+  if (days.length) return days.length > 3 ? [] : days.filter((d) => open.includes(d));
+  return golf && open.length === 1 && recentDays.every((d) => d === open[0]) ? open : [];
+}
+
+function parseSay(raw: string, c: Ctx): Decision {
   const t = norm(raw);
   if (!t || raw.length > 1500) return { kind: "ignore" };
-  const list = parseList(raw, c.today);
-  if (list) { const a = list.filter((x) => !isOther(x.courseId)); return a.length ? { kind: "act", actions: a, list: true } : { kind: "ignore" }; }
+  const list = readList(raw, c.today);
+  if (list) return list.actions.length || list.tees.length ? { kind: "act", ...list, list: true } : { kind: "ignore" };
   if (raw.length > 700) return { kind: "ignore" };
   const maybe: Decision = MAYBE.test(t) ? { kind: "claude" } : { kind: "ignore" };
   if (raw.includes("?") || NO.test(t)) return maybe;
@@ -145,6 +212,8 @@ export function parseRules(raw: string, c: Ctx): Decision {
   const tc = takeCourse(s), courseId = tc.courseId, nCourses = tc.n; s = tc.rest;
   if (isOther(courseId)) return { kind: "ignore" };
   const booking = BOOK.test(s); s = s.replace(BOOK, " ");
+  if (booking && c.me && dd.days.length && nCourses <= 1 && !s.replace(FILL, " ").trim() && dd.days.every((x) => c.signups.some((y) => y.pid === c.me && y.date === x)))   // «cojo hora el jueves», ya apuntado
+    return { kind: "act", actions: dd.days.map((date) => ({ type: "signup" as const, who: null, date, courseId, shift, booking })) };
   const open = [...new Set(c.signups.filter((x) => x.date >= c.today).map((x) => x.date))];
   const only = open.length === 1 && c.recentDays.every((d) => d === open[0]) ? open : [];           // sin decir el día: solo si no hay otro posible
   const others = STRONG.test(s) && !/^apuntad?me a /.test(s) ? null : parseOthers(raw, s);
@@ -184,17 +253,17 @@ export function resolveCourse(want: string | null, date: string, signups: Signup
   return s.length === 1 ? s[0] : null;
 }
 
-export type Row = { date: string; courseId: string | null; name: string; key: string; at: number };
+export type Row = { date: string; courseId: string | null; name: string; key: string; at: number; booking?: boolean };
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** Listado para el grupo. sig: contenido por día, para saber si ha cambiado algo. */
-export function buildList(rows: Row[], today: string, courseName: (id: string) => string): { text: string; sig: Record<string, string> } {
+export function buildList(rows: Row[], today: string, courseName: (id: string) => string, times: (date: string, courseId: string | null) => string[] = () => []): { text: string; sig: Record<string, string> } {
   const out: string[] = [], sig: Record<string, string> = {};
   for (const date of [...new Set(rows.filter((r) => r.date >= today).map((r) => r.date))].sort()) {
     const day = rows.filter((r) => r.date === date).sort((a, b) => a.at - b.at), cs = [...new Set(day.map((r) => r.courseId))].sort((a, b) => (a ? 0 : 1) - (b ? 0 : 1) || String(a).localeCompare(String(b)));
     const h = cap(dayName(date, today));
-    for (const c of cs) { const g = day.filter((r) => r.courseId === c), names = g.map((r) => r.name);
-      out.push([h + (cs.length > 1 && c ? " · " + courseName(c).replace(/^(RC|Real Club( de Golf)?) /, "").replace(" · ", " ") : ""), ...names].join("\n"));
-      sig[date] = (sig[date] ? sig[date] + "|" : "") + (cs.length > 1 ? c + ":" : "") + g.map((r) => r.key).join(","); }
+    for (const c of cs) { const g = day.filter((r) => r.courseId === c), names = g.map((r) => r.name + (r.booking ? " (hora)" : "")), tt = times(date, c);
+      out.push([h + (tt.length ? " " + join(tt, "y") : "") + (cs.length > 1 && c ? " · " + courseName(c).replace(/^(RC|Real Club( de Golf)?) /, "").replace(" · ", " ") : ""), "", ...names].join("\n"));
+      sig[date] = (sig[date] ? sig[date] + "|" : "") + (cs.length > 1 ? c + ":" : "") + (tt.length ? tt.join("+") + "#" : "") + g.map((r) => r.key + (r.booking ? "+h" : "")).join(","); }
   }
   return { text: out.join("\n\n"), sig };
 }
