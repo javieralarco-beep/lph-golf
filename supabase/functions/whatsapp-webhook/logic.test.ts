@@ -114,6 +114,6 @@ Deno.test("resultados stableford", () => {
   const r = (t: string, d = "2027-01-04") => { const x = readResults(t, d); return x && [x.date, ...x.rows.map((y) => y.who + "=" + y.pts)].join(); };   // lunes
   const want = ",Borja e=36,Diego=32,Vega=31,Sami=32";
   for (const t of ["Borja e 36\nDiego 32 \nVega 31\nSami 32", "Borja e 36, Diego 32, Vega 31 y Sami 32", "Borja e 36 Diego 32 Vega 31 Sami 32", "Resultados\n1. Borja e: 36 pts\n2. Diego - 32\n3. Vega (10) 31 puntos\n4. Sami 32p 🏆\n\nGran día"]) eq(r(t), want, t);
-  eq([r("Domingo\nDiego 32\nVega 31"), r("Ayer\nDiego 32\nVega 31"), r("Sami 32")], ["2027-01-03,Diego=32,Vega=31", "2027-01-03,Diego=32,Vega=31", ",Sami=32"], "con día");
-  for (const t of ["Diego 8\nVega 10\nJavier 11", "Jueves 31\nDiego\nVega", "13 05 y 13 15", "Salida 13 10 20 y 30", "Diego 20€\nVega 20€", "Martes\nDiego 32\nVega 31", "Llego a las 13 30", "¿Diego 32?", "Jueves 13 05\nDiego\nVega"]) eq(r(t), null, t);
+  eq([r("Domingo\nDiego 32\nVega 31"), r("Ayer\nDiego 32\nVega 31"), r("Martes\nDiego 32\nVega 31"), r("Sami 32")], ["2027-01-03,Diego=32,Vega=31", "2027-01-03,Diego=32,Vega=31", "2026-12-29,Diego=32,Vega=31", ",Sami=32"], "con día: siempre el último que pasó");
+  for (const t of ["Diego 8\nVega 10\nJavier 11", "Jueves 31\nDiego\nVega", "13 05 y 13 15", "Salida 13 10 20 y 30", "Diego 20€\nVega 20€", "Mañana\nDiego 32\nVega 31", "Llego a las 13 30", "¿Diego 32?", "Jueves 13 05\nDiego\nVega"]) eq(r(t), null, t);
 });
