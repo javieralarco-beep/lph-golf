@@ -908,11 +908,17 @@ function pickDayCourse(d, ss, from){                                            
   const cs = Object.entries(S.courses).filter(([,c])=>courseOn(c)).sort((a,b)=> (b[1].ranking?1:0)-(a[1].ranking?1:0) || a[1].name.localeCompare(b[1].name,"es"));
   show(h("div",{class:"spread", style:"margin-bottom:10px"}, h("h3",{style:"margin:0"}, "¿En qué campo?"), h("button",{class:"btn ghost small", type:"button", onclick:close}, "Cerrar")),
     h("p",{class:"note", style:"margin:0 0 10px"}, fmtDay(d) + ". " + (from ? "Se cambia a los " + ss.length + " apuntados de " + S.courses[from].name + "." : "Se pone a los " + ss.length + " apuntados sin campo.")),
-    h("div",{class:"stack"}, cs.filter(([id])=>id !== from).map(([id,c])=>h("button",{class:"btn", type:"button", onclick:async ()=>{ close();
-      await write(async ()=>{ for (const x of ss) await db.doc("signups/"+x.date+"_"+x.pid).update({courseId:id});
-        for (const [gid,g] of Object.entries(S.games)) if (g.date===d && g.setup && !g.courseId && g.players.some(p=>ss.some(x=>x.pid===p))) await db.doc("games/"+gid).update({courseId:id});   // ya generados, aún sin campo
-        const op = S.pools?.[poolKey(d, from || "")]; if (op?.fee && !S.pools?.[poolKey(d, id)]?.fee) await db.doc("pools/"+poolKey(d, id)).set({...op, courseId:id, at:Date.now()});
-        const tt = planTees(d, from || ""); if (tt.length && !planTees(d, id).length) for (const v of tt) await setPlanTee(d, id, v, null); }, "Campo: " + c.name); }}, c.name))));   // la tarifa de la pool se va con ellos
+    h("div",{class:"stack"}, cs.filter(([id])=>id !== from).map(([id,c])=>h("button",{class:"btn", type:"button", onclick:()=>{ close(); setDayCourse(d, ss, from, id); }}, c.name)),
+      from ? h("button",{class:"btn ghost", type:"button", onclick:()=>{ close(); setDayCourse(d, ss, from, ""); }}, "Campo sin asignar") : null));
+}
+function setDayCourse(d, ss, from, to){                                             // to: "" = quitar el campo. Con ellos se van la tarifa de la pool, las horas y los comentarios
+  return write(async ()=>{ const fresh = !to && !Object.values(S.signups).some(s=>s.date===d && !S.courses[s.courseId]);   // nadie más sin campo: lo que quedara guardado ahí es viejo y se cambia
+    for (const x of ss) await db.doc("signups/"+x.date+"_"+x.pid).update({courseId: to || null});
+    if (to) for (const [gid,g] of Object.entries(S.games)) if (g.date===d && g.setup && !g.courseId && g.players.some(p=>ss.some(x=>x.pid===p))) await db.doc("games/"+gid).update({courseId:to});   // ya generados, aún sin campo
+    const op = S.pools?.[poolKey(d, from || "")], np = S.pools?.[poolKey(d, to)]; if (op?.fee ? fresh || !np?.fee : fresh && np?.fee) await db.doc("pools/"+poolKey(d, to)).set({...(op || {date:d, fee:null}), courseId:to, at:Date.now()});
+    const tt = planTees(d, from || ""); if (fresh) for (const v of planTees(d, "")) await setPlanTee(d, "", null, v);
+    if (tt.length && (fresh || !planTees(d, to).length)) for (const v of tt) await setPlanTee(d, to, v, null);
+    for (const [nid,x] of Object.entries(S.notes || {})) if (x.date===d && (x.courseId || "") === (from || "")) await db.doc("notes/"+nid).update({courseId: to || null}); }, to ? "Campo: " + S.courses[to].name : "Campo sin asignar");
 }
 function modal(id){                                                                // ventana con fondo; devuelve {box, close}
   document.getElementById(id)?.remove();
@@ -3530,7 +3536,7 @@ async function start(session){
   sub("config", s=>{ S.config = s.docs.find(d=>d.id==="app")?.data() || null; S.aviso = s.docs.find(d=>d.id==="aviso")?.data() || null; S.apuntados = s.docs.find(d=>d.id==="apuntados")?.data() || null; });
   render();
 }
-const APP_VER = "v20261228193000";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
+const APP_VER = "v20261228204500";                                                     // si se publica una versión nueva, la app se recarga sola al volver a ella
 async function checkVersion(){ try { const t = await (await fetch(location.pathname + "?v=" + Date.now(), {cache:"no-store"})).text(); const m = t.match(/const APP_VER = "([^"]+)"/);
   if (m && m[1] !== APP_VER && !document.getElementById("kpad") && !document.getElementById("wiz") && !document.getElementById("cinv") && !document.getElementById("cedit") && !document.getElementById("gsetup") && !document.getElementById("sure") && !document.getElementById("avbox") && !document.getElementById("bwiz") && !document.getElementById("gstart") && !document.getElementById("hinfo") && !gps.view && !cardState.open){ try { if (document.visibilityState !== "visible") sessionStorage.setItem("lph-bgreload", "1"); } catch {} location.reload(); } } catch {} }
 document.addEventListener("visibilitychange", ()=>{ if (document.visibilityState === "visible") checkVersion(); });
