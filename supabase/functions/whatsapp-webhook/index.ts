@@ -96,8 +96,8 @@ async function setTees(w: World, t: Tee & { date: string }, by: string, fromList
 /** Pone el campo a los apuntados de un día: a los que no tienen y, si todos iban al otro de Puerta de Hierro, a todos. */
 async function setCourse(w: World, date: string, to: string, say: (t: string) => void) {
   const day = listed(w).filter((s) => s.date === date), froms = [...new Set(day.map((s) => s.courseId || null))], one = froms.length === 1 && (froms[0] === null || (froms[0].startsWith("ph-") && to.startsWith("ph-")));
-  if (Object.values(w.games).some((g: Any) => g.date === date && !isLive(g) && (!g.setup || (g.courseId && g.courseId !== to && one)))) return;            // con partidos ya hechos, el campo se cambia en la app
   const move = day.filter((s) => (s.courseId || null) !== to && (one || !s.courseId)); if (!move.length) return;
+  if (Object.values(w.games).some((g: Any) => g.date === date && !isLive(g) && (!g.setup || g.courseId) && move.some((s) => g.players?.includes(s.pid)))) return;   // con sus partidos ya hechos, el campo se cambia en la app
   const upd = async (col: string, m: Record<string, Any>, id: string) => { const data = { ...m[id], courseId: to }; if (w.write) ok(await db.from("docs").update({ data }).eq("col", col).eq("id", id)); m[id] = data; };
   const from = move[0].courseId || null;
   for (const s of move) await upd("signups", w.sg, `${s.date}_${s.pid}`);
