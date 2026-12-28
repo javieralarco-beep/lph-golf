@@ -82,7 +82,7 @@ async function setTees(w: World, t: Tee & { date: string }, by: string, fromList
   if (t.date < w.today || isOther(t.courseId)) return;
   const old = resolveCourse(t.courseId, t.date, listed(w) as Signup[]); let c = old;
   const ph = t.courseId ?? (t.exact && (old === null || old.startsWith("ph-")) ? courseOfTimes(t.times) : null);        // el campo sale de las horas, salvo en listados ya cambiados en la app
-  if (ph && w.courses[ph] && !(fromList && t.times.every((x) => w.seen.has(`${t.date}|t|${old}|${x}`)))) { await setCourse(w, t.date, ph, say); if (t.courseId || listed(w).some((s) => s.date === t.date && s.courseId === ph)) c = ph; }
+  if (ph && w.courses[ph] && !(fromList && t.times.every((x) => w.seen.has(`${t.date}|t|${old}|${x}`)))) { await setCourse(w, t.date, ph, say); const day = listed(w).filter((s) => s.date === t.date); if (t.courseId || !day.length || day.some((s) => s.courseId === ph)) c = ph; }
   const cur: string[] = w.days[teeId(t.date, c)]?.teeTimes || [], shown = teesOf(w, t.date, c);
   const times = fromList ? t.times.filter((x) => shown.includes(x) || !w.seen.has(`${t.date}|t|${c}|${x}`)) : t.times;
   if (times.every((x) => shown.includes(x))) return;
@@ -112,7 +112,7 @@ async function setCourse(w: World, date: string, to: string, say: (t: string) =>
 /** Horas sin decir el día: el único abierto o el único del que se acaba de hablar; si no, se pregunta. */
 function teeDay(w: World, before: Msg[], at: number): string | null {
   const open = [...new Set(listed(w).map((s) => s.date))], near = before.filter((r) => at - Date.parse(r.at) < 2 * 36e5);
-  const said = [...new Set(near.flatMap((r) => takeDays(norm(r.text), madridDay(Date.parse(r.at))).days))].filter((d) => open.includes(d));
+  const said = [...new Set(near.flatMap((r) => takeDays(norm(r.text), madridDay(Date.parse(r.at))).days))].filter((d) => !open.length || open.includes(d));
   return open.length === 1 ? open[0] : said.length === 1 ? said[0] : null;
 }
 /** Sí o no a la pregunta del sorteo: citándola o, si es la última pregunta del grupo, en las 3 horas siguientes. */
@@ -217,7 +217,7 @@ async function apply(m: Msg, w: World): Promise<Any> {
   for (const t of d.tees ?? []) {
     const other = !t.date && before.some((r) => at - Date.parse(r.at) < 36e5 && isOther(/sotogrande/.test(norm(r.text)) ? "sotogrande" : /valderrama/.test(norm(r.text)) ? "valderrama" : null)); if (other) continue;   // hablaban de otro campo
     const date = t.date ?? teeDay(w, before, at);
-    if (!date) { if (listed(w).length) { w.teeAsk = { times: t.times, at: "" }; res.push("duda: no dice de qué día son las " + join(t.times, "y")); } continue; }
+    if (!date) { w.teeAsk = { times: t.times, at: "" }; res.push("duda: no dice de qué día son las " + join(t.times, "y")); continue; }
     await setTees(w, { ...t, date }, me ?? "admin", !!d.list, (x) => res.push(`${date}: ${x}`));
   }
   for (const n of d.notes ?? []) {
@@ -256,7 +256,8 @@ async function enroll(w: World, a: Action, t: Target, me: string | null, fromLis
   const by = me ?? "admin", now = Date.now();
   if (guest) { pid = "g_" + now.toString(36) + Math.random().toString(36).slice(2, 6); const g = { ...guest, date: a.date, by, at: now, via: "whatsapp" };
     if (w.write) ok(await db.from("docs").insert({ col: "guests", id: pid, data: g })); w.guests[pid] = g; }
-  const courseId = resolveCourse(a.courseId, a.date, listed(w) as Signup[]);
+  const planned = Object.values(w.days).filter((d: Any) => d.date === a.date && d.teeTimes?.length && !isOther(d.courseId)), first = !listed(w).some((s) => s.date === a.date) && planned.length === 1 ? planned[0].courseId : null;
+  const courseId = resolveCourse(a.courseId, a.date, listed(w) as Signup[]) ?? first;                                      // el primero va al campo de las horas que ya se habían dicho
   const last = Math.max(0, ...listed(w).filter((s) => s.date === a.date).map((s) => Number(s.at) || 0));                 // detrás de los que ya estaban, en el orden del mensaje
   const data = { date: a.date, pid, booking: a.booking && canBook(w, { date: a.date, courseId }), courseId, shift: a.shift, at: Math.max(now, last + 1), by, via: "whatsapp", ...(guest ? { guest: true } : {}) };
   if (w.write) ok(await db.rpc("wa_signup", { p_id: a.date + "_" + pid, p_data: data }));
