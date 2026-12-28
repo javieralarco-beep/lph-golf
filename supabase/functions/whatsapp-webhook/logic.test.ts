@@ -93,6 +93,8 @@ Deno.test("listado de salida", () => {
   eq(parseList(b.text, T)!.map((a) => a.date + a.who), rows.map((r) => r.date + r.name), "se vuelve a leer igual");
   const c = buildList([{ ...rows[0], booking: true }, rows[1]], T, String, () => ["12:25", "12:35"]); eq(c.text, "Sábado 12:25 y 12:35\n\nDiego (hora)\nVega", "con horas");
   eq(readList(c.text, T), { actions: [["Diego", true], ["Vega", false]].map(([who, booking]) => ({ type: "signup", who, date: "2027-01-02", courseId: null, shift: null, booking })), tees: [{ date: "2027-01-02", courseId: null, times: ["12:25", "12:35"] }], notes: [] }, "horas: se vuelve a leer igual"); eq(changed(b.sig, c.sig, T), true, "una hora es un cambio");
+  const n = buildList(rows.slice(0, 2), T, String, undefined, () => ["Diego: Llego el domingo a las 12:25"]); eq(n.text, "Sábado\n\nDiego\nVega\n\n💬 Diego: Llego el domingo a las 12:25", "con comentarios");
+  eq(readList(n.text, T), { ...readList("Sábado\nDiego\nVega", T) }, "los comentarios no se vuelven a leer"); eq(changed(buildList(rows.slice(0, 2), T, String).sig, n.sig, T), true, "un comentario es un cambio");
   eq(changed(b.sig, buildList(rows, "2027-01-03", String).sig, "2027-01-03"), false, "pasar de día no es un cambio"); eq(changed(b.sig, buildList(rows.slice(1), T, String).sig, T), true, "una baja sí");
   eq(["Envíalo a la app", "manda el listado", "envíalo a la app por favor", "envíalo", "manda fotos", "te lo envío a la app"].map(isCommand), [true, true, true, false, false, false], "comando");
 });

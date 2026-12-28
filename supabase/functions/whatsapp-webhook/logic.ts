@@ -80,6 +80,8 @@ function header(line: string, today: string) {
   const c = takeCourse(d.rest);
   return c.n <= 1 && !c.rest.replace(FILL, " ").trim() ? { date: d.days[0], courseId: c.courseId, bare: !/\d|hoy|manana/.test(t) } : null;
 }
+/** Delante de cada comentario en el listado que manda el bot. */
+const MARK = "💬";
 type Item = { who: string; booking: boolean; shift: "m" | "t" | null; note: string | null };
 /** «Javier (hora)», «Diego (llega tarde)», «Vega - solo por la mañana»: el nombre y lo que lleva al lado. */
 function takeItem(raw: string, times: string[]): Item | null {
@@ -103,7 +105,7 @@ export function readList(raw: string, today: string): List | null {
   const put = (s: string) => s.replace(/§(\d+)§/g, (_m, k) => paren[+k]);              // los paréntesis van aparte para no partirlos por sus comas
   raw = raw.replace(/§/g, " ");
   for (const line of raw.split("\n")) {
-    if (!line.trim()) continue;
+    if (!line.trim() || line.trim().startsWith(MARK)) continue;                    // comentarios del listado del bot, copiados
     const t = takeTimes(line), whole = header(t.rest, today), colon = line.search(/:(?!\d)/), pre = !whole && colon > 0 ? takeTimes(line.slice(0, colon)) : null, h = whole ?? (pre ? header(pre.rest, today) : null);
     const split = (x: string) => splitNames(x.replace(/\([^)]*\)/g, (m) => ` §${paren.push(m) - 1}§ `));
     if (h) { blocks.push({ ...h, names: whole ? [] : split(line.slice(colon + 1)), times: whole ? t.times : pre!.times }); continue; }
@@ -200,7 +202,7 @@ export function commentDays(raw: string, today: string, open: string[], recentDa
 
 function parseSay(raw: string, c: Ctx): Decision {
   const t = norm(raw);
-  if (!t || raw.length > 1500) return { kind: "ignore" };
+  if (!t || raw.length > 4000) return { kind: "ignore" };
   const list = readList(raw, c.today);
   if (list) return list.actions.length || list.tees.length ? { kind: "act", ...list, list: true } : { kind: "ignore" };
   if (raw.length > 700) return { kind: "ignore" };
@@ -256,14 +258,14 @@ export function resolveCourse(want: string | null, date: string, signups: Signup
 export type Row = { date: string; courseId: string | null; name: string; key: string; at: number; booking?: boolean };
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** Listado para el grupo. sig: contenido por día, para saber si ha cambiado algo. */
-export function buildList(rows: Row[], today: string, courseName: (id: string) => string, times: (date: string, courseId: string | null) => string[] = () => []): { text: string; sig: Record<string, string> } {
+export function buildList(rows: Row[], today: string, courseName: (id: string) => string, times: (date: string, courseId: string | null) => string[] = () => [], comments: (date: string, courseId: string | null, first: boolean, all: (string | null)[]) => string[] = () => []): { text: string; sig: Record<string, string> } {
   const out: string[] = [], sig: Record<string, string> = {};
   for (const date of [...new Set(rows.filter((r) => r.date >= today).map((r) => r.date))].sort()) {
     const day = rows.filter((r) => r.date === date).sort((a, b) => a.at - b.at), cs = [...new Set(day.map((r) => r.courseId))].sort((a, b) => (a ? 0 : 1) - (b ? 0 : 1) || String(a).localeCompare(String(b)));
     const h = cap(dayName(date, today));
-    for (const c of cs) { const g = day.filter((r) => r.courseId === c), names = g.map((r) => r.name + (r.booking ? " (hora)" : "")), tt = times(date, c);
-      out.push([h + (tt.length ? " " + join(tt, "y") : "") + (cs.length > 1 && c ? " · " + courseName(c).replace(/^(RC|Real Club( de Golf)?) /, "").replace(" · ", " ") : ""), "", ...names].join("\n"));
-      sig[date] = (sig[date] ? sig[date] + "|" : "") + (cs.length > 1 ? c + ":" : "") + (tt.length ? tt.join("+") + "#" : "") + g.map((r) => r.key + (r.booking ? "+h" : "")).join(","); }
+    for (const c of cs) { const g = day.filter((r) => r.courseId === c), names = g.map((r) => r.name + (r.booking ? " (hora)" : "")), tt = times(date, c), cm = comments(date, c, c === cs[0], cs);
+      out.push([h + (tt.length ? " " + join(tt, "y") : "") + (cs.length > 1 && c ? " · " + courseName(c).replace(/^(RC|Real Club( de Golf)?) /, "").replace(" · ", " ") : ""), "", ...names, ...(cm.length ? ["", ...cm.map((x) => `${MARK} ${x}`)] : [])].join("\n"));
+      sig[date] = (sig[date] ? sig[date] + "|" : "") + (cs.length > 1 ? c + ":" : "") + (tt.length ? tt.join("+") + "#" : "") + g.map((r) => r.key + (r.booking ? "+h" : "")).join(",") + cm.map((x) => "§" + x).join(""); }
   }
   return { text: out.join("\n\n"), sig };
 }

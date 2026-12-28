@@ -87,6 +87,9 @@ async function comment(w: World, m: Msg, date: string, by: string | null, name: 
   const data = { date, courseId: mine.find((s) => s.pid === by)?.courseId ?? resolveCourse(null, date, mine) ?? mine[0].courseId ?? null, text, by: by ?? "admin", at: Date.parse(m.at), via: "whatsapp" };
   if (w.write) ok(await db.from("docs").insert({ col: "notes", id, data })); w.comments[id] = data; w.seen.add(key); say("comentario");
 }
+/** Comentarios de la app para el listado. Los de un campo sin apuntados van con el primero. */
+const commentsOf = (w: World, date: string, c: string | null, first: boolean, all: (string | null)[]) => Object.values(w.comments).filter((x: Any) => { const k = w.courses[x.courseId] ? x.courseId : null; return x.date === date && !isOther(k) && (k === c || (first && !all.includes(k))); })
+  .sort((a: Any, b: Any) => (a.at || 0) - (b.at || 0)).map((x: Any) => { const p = w.players[x.by], who = p ? w.nicks[x.by] || p.short || p.name : x.via === "whatsapp" ? "" : "Admin"; return (who ? who.trim() + ": " : "") + String(x.text || "").replace(/\s+/g, " ").trim(); });
 /** Un mensaje que no apunta a nadie puede ser un comentario sobre un día con partido. */
 async function chat(w: World, m: Msg, me: string | null, said: string, recentDays: string[]): Promise<Any> {
   const res: string[] = [];
@@ -219,7 +222,7 @@ async function tick(force = false): Promise<Any> {
       ok(await db.from("wa_recent").update({ processed: true }).eq("id_message", m.id_message));
     }
     const rows = listed(w).map((s) => ({ date: s.date, courseId: courses[s.courseId] ? s.courseId : null, at: s.at || 0, booking: !!s.booking && canBook(w, s), key: keyOf(w, s), name: (w.guests[s.pid] ? w.guests[s.pid].short || w.guests[s.pid].name : w.nicks[s.pid] || players[s.pid].short || players[s.pid].name).trim() }));
-    const { text, sig } = buildList(rows, today, (id) => courses[id].name, (d, c) => teesOf(w, d, c)), diff = changed(parse(cfg.last_sent, {}), sig, today);
+    const { text, sig } = buildList(rows, today, (id) => courses[id].name, (d, c) => teesOf(w, d, c), (d, c, first, all) => commentsOf(w, d, c, first, all)), diff = changed(parse(cfg.last_sent, {}), sig, today);
     const pend = w.asked.filter((q) => !q.sent && !q.done), questions = [...new Set(pend.map((q) => norm(q.name)))].map((n) => { const qs = pend.filter((q) => norm(q.name) === n);
       return { qs, text: question(qs[0].name, qs.map((q) => q.date), labels(optionsOf(w, qs[0].ids)), today) }; });
     await setCfg("preview", [...questions.map((q) => q.text), ...w.notes.map((n) => n.text), text].join("\n\n"));
@@ -273,7 +276,7 @@ Deno.serve(async (req) => {
   const md = w.messageData || {}, text = md.textMessageData?.textMessage ?? md.extendedTextMessageData?.text ?? "";
   const at = Number(w.timestamp) * 1000;
   if (!text || !w.idMessage || !at || Date.now() - at > 12 * 36e5) return json({ ok: true });      // sin texto o atrasado
-  const ins = await db.from("wa_recent").insert({ id_message: String(w.idMessage), at: new Date(at).toISOString(), phone: phoneOf(w.senderData.sender), name: String(w.senderData.senderContactName || w.senderData.senderName || "").slice(0, 60), text: String(text).slice(0, 2000) });
+  const ins = await db.from("wa_recent").insert({ id_message: String(w.idMessage), at: new Date(at).toISOString(), phone: phoneOf(w.senderData.sender), name: String(w.senderData.senderContactName || w.senderData.senderName || "").slice(0, 60), text: String(text).slice(0, 4000) });
   if (ins.error) return ins.error.code === "23505" ? json({ ok: true, dup: true }) : json({ error: "db" }, 500);   // Green API puede repetir un aviso
   // deno-lint-ignore no-explicit-any
   if (String(text).split("\n").some(isCommand)) (globalThis as any).EdgeRuntime.waitUntil(tick(true).catch((e) => console.error(String((e as Error).message))));
