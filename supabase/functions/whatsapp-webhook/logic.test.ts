@@ -11,6 +11,7 @@ Deno.test("altas", () => {
   eq(k("me apunto al sábado 👍"), [["signup", "2027-01-02", null, null, false]], "sábado");
   eq(k("Yo voy mañana por la tarde"), [["signup", "2026-12-29", null, "t", false]], "mañana / tarde");
   eq(k("me apunto el sábado por la mañana"), [["signup", "2027-01-02", null, "m", false]], "turno mañana");
+  eq(k("me apunto a la de mañana"), [["signup", "2026-12-29", null, null, false]], "la de mañana"); eq(k("me borro de mañana"), [["drop", "2026-12-29", null, null, false]], "baja de mañana"); eq(k("me apunto a lo de mañana de tarde"), [["signup", "2026-12-29", null, "t", false]], "lo de mañana");
   eq(k("+1 domingo en Valderrama"), [["signup", "2027-01-03", "valderrama", null, false]], "+1");
   eq(k("Me apunto sábado y domingo"), [["signup", "2027-01-02", null, null, false], ["signup", "2027-01-03", null, null, false]], "dos días");
   eq(k("me apunto el sábado y cojo hora"), [["signup", "2027-01-02", null, null, true]], "coge hora");

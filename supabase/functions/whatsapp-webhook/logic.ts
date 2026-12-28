@@ -31,7 +31,7 @@ export function takeDays(t: string, today: string): { days: string[]; rest: stri
     for (let k = 0; k < 6; k++) { const d = addDays(near, 7 * k); if (+d.slice(8) === +dd) return add(d); }   // «sábado 9»
     return m; });
   r = r.replace(/\b(?:para )?pasado manana\b/g, () => add(addDays(today, 2)));
-  r = r.replace(/\b(?:para )?(?<!la |de |por )manana\b/g, () => add(addDays(today, 1))).replace(/\b(?:para )?hoy\b/g, () => add(today));
+  r = r.replace(/\b(?:(?:para|el|lo|de) )*(?<!la |por )manana\b/g, () => add(addDays(today, 1))).replace(/\b(?:para )?hoy\b/g, () => add(today));
   return { days, rest: r.replace(/\s+/g, " ").trim() };
 }
 
@@ -50,7 +50,7 @@ export function parseRules(raw: string, c: Ctx): Decision {
   const maybe: Decision = MAYBE.test(t) ? { kind: "claude" } : { kind: "ignore" };
   if (raw.includes("?") || NO.test(t)) return maybe;
   let shift: "m" | "t" | null = null;
-  let s = t.replace(/\b(?:por la|de) (manana|tarde)\b/g, (_m, x) => { shift = x === "tarde" ? "t" : "m"; return " "; }).replace(/\s+/g, " ").trim();
+  let s = t.replace(/\b(?:por la (manana|tarde)|de (tarde))\b/g, (_m, x, y) => { shift = (x || y) === "tarde" ? "t" : "m"; return " "; }).replace(/\s+/g, " ").trim();
   const dd = takeDays(s, c.today); s = dd.rest;
   let courseId: string | null = null, nCourses = 0;
   for (const [re, id] of COURSES) s = s.replace(re, (_m, n) => { nCourses++; courseId = id === "moraleja-" ? id + n : id; return " "; });

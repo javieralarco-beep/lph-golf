@@ -74,7 +74,7 @@ async function handle(m: Msg, cfg: Record<string, string>, write: boolean) {
     if (!c && !unclearIntent(m.text)) return { source: "sin Claude", kind: "ignore" };
     if (c?.intent === "none") return { source, kind: "ignore" };
     if (!me) d = { kind: "ask", why: "phone" };
-    else if (!c) { d = { kind: "ask", why: "unclear" }; question = "Escríbelo con el día, por ejemplo «me apunto el sábado» o «me borro del sábado». Los invitados se añaden en la app."; }
+    else if (!c) { d = { kind: "ask", why: "unclear" }; source = "sin Claude"; question = "Escríbelo con el día, por ejemplo «me apunto el sábado» o «me borro del sábado». Los invitados se añaden en la app."; }
     else if (c.intent === "act" && checkActions(c.actions, me, today, new Set(active), new Set(Object.keys(courses)))) d = { kind: "act", actions: c.actions };
     else { d = { kind: "ask", why: "unsure" }; question = c.question.slice(0, 300); }
   }
