@@ -70,7 +70,7 @@ Deno.test("horas y comentarios", () => {
   eq([p("tenemos hora el jueves a las 12:25"), p("Jueves 12:25"), p("me apunto el jueves a las 12:25"), p("llego el jueves a las 12:25 al club")], [[0, "12:25", 0, false], [0, "12:25", 0, false], [1, "12:25", 0, false], "ignore"], "frases con hora");
   eq([p("me apunto el sábado, pero llego justo"), p("me apunto el sábado pero solo 9 hoyos"), p("me apunto el sábado, si no llueve"), p("cojo hora el sábado"), p("cojo hora el sábado", { ...one, signups: [su("yo", "2027-01-02")] })], [[1, "", 1, false], [1, "", 1, false], "claude", "claude", [1, "", 0, true]], "con comentario");
   const c = (t: string, o = ["2027-01-02"]) => commentDays(t, T, o, []).map((d) => d.slice(5)).join();
-  eq([c("Voy a comer el sábado pero no a jugar"), c("No voy a poder el sábado"), c("Llego sobre las 10"), c("jajaja qué bueno"), c("¿quién juega el sábado?"), c("Voy a hacer unas pruebas de conectar el chat con la app"), c("el domingo ceno fuera"), c("Llego sobre las 10", ["2027-01-02", "2027-01-03"]), c("sábado en Valderrama gran día")], ["01-02", "01-02", "", "", "", "", "", "", ""].map((x, i) => i === 2 ? "01-02" : x), "comentarios");
+  eq([c("Voy a comer el sábado pero no a jugar"), c("No voy a poder el sábado"), c("Llego sobre las 10"), c("jajaja qué bueno"), c("¿quién juega el sábado?"), c("Voy a hacer unas pruebas de conectar el chat con la app"), c("el domingo ceno fuera"), c("Llego sobre las 10", ["2027-01-02", "2027-01-03"]), c("sábado en Valderrama gran día"), c("Pero como LPH Golf es una señorita androide, seguro que domina el francés")], ["01-02", "01-02", "", "", "", "", "", "", "", ""].map((x, i) => i === 2 ? "01-02" : x), "comentarios");
 });
 Deno.test("nombres", () => {
   const P = [["diego", "Diego Fernandez Henestrosa", "Diego"], ["vega", "Jorge Vega", "Vega"], ["villa", "Jorge Villavecchia", "Villa"], ["borjae", "Borja Espinosa dl Monteros", "Swinazo"], ["borjar", "Borja de la Rosa", "BdlR"],
@@ -96,5 +96,5 @@ Deno.test("listado de salida", () => {
   const n = buildList(rows.slice(0, 2), T, String, undefined, () => ["Diego: Llego el domingo a las 12:25"]); eq(n.text, "Sábado\n\nDiego\nVega\n\n💬 Diego: Llego el domingo a las 12:25", "con comentarios");
   eq(readList(n.text, T), { ...readList("Sábado\nDiego\nVega", T) }, "los comentarios no se vuelven a leer"); eq(changed(buildList(rows.slice(0, 2), T, String).sig, n.sig, T), true, "un comentario es un cambio");
   eq(changed(b.sig, buildList(rows, "2027-01-03", String).sig, "2027-01-03"), false, "pasar de día no es un cambio"); eq(changed(b.sig, buildList(rows.slice(1), T, String).sig, T), true, "una baja sí");
-  eq(["Envíalo a la app", "manda el listado", "envíalo a la app por favor", "envíalo", "manda fotos", "te lo envío a la app"].map(isCommand), [true, true, true, false, false, false], "comando");
+  eq(["Envíalo a la app", "Súbelo a la app", "manda el listado", "envíalo a la app por favor", "envíalo", "manda fotos", "te lo envío a la app"].map(isCommand), [true, true, true, true, false, false, false], "comando");
 });

@@ -127,7 +127,7 @@ export function readList(raw: string, today: string): List | null {
 export const parseList = (raw: string, today: string): Action[] | null => readList(raw, today)?.actions ?? null;
 
 /** «envíalo a la app», «manda el listado»… en una línea suelta: pasar lo del chat a la app y mandar el listado ya. */
-const CMD = /^(?:por favor )?(?:envia\w*|manda\w*|pasa\w*)(?: (?:el listado|la lista|todo))?(?: (?:a la app|al chat|al grupo))?(?: (?:por favor|porfa|gracias))?$/;
+const CMD = /^(?:por favor )?(?:envia\w*|manda\w*|pasa\w*|sube\w*|subid\w*|actualiza\w*)(?: (?:el listado|la lista|todo))?(?: (?:a la app|al chat|al grupo))?(?: (?:por favor|porfa|gracias))?$/;
 export const isCommand = (line: string) => { const t = norm(line); return CMD.test(t) && /\b(app|listado|lista)\b/.test(t); };
 
 export type Person = { id: string; name: string; short?: string };
@@ -190,8 +190,8 @@ export function parseRules(raw: string, c: Ctx): Decision {
     const x = parseSay(cut[1], c); if (x.kind === "act" && !x.list) return { ...x, notes: [...new Set(x.actions.map((a) => a.date))].map((date) => ({ date, who: null, text: raw.trim() })) }; }
   return d;
 }
-const GOLF = /\b(golf|llego|llegamos|llega|salida|jugar|juego|jugamos|comer|comida|reserva|hueco|buggy|campo|partido|retras\w*|bolas)\b/;
-/** Días a los que se refiere un comentario del chat: los que nombra o, si habla de golf sin decir el día, el único que hay abierto. [] si es charla. */
+const GOLF = /\b(llego|llegamos|jugar|juego|voy a comer|de reserva|hueco|buggy|me retras\w*)\b/;
+/** Días a los que se refiere un comentario del chat: los que nombra o, si habla de su asistencia sin decir el día, el único que hay abierto. [] si es charla. */
 export function commentDays(raw: string, today: string, open: string[], recentDays: string[]): string[] {
   const t = norm(raw), golf = GOLF.test(t);
   if (raw.length > 300 || raw.includes("?") || /https?:/i.test(raw) || t.split(" ").length < 3 || /\b(valderrama|sotogrande)\b/.test(t) || raw.split("\n").some(isCommand)) return [];
