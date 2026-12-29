@@ -31,13 +31,14 @@ export function takeDays(t: string, today: string): { days: string[]; rest: stri
   const make = (dd: number, mm: number) => { let d = `${ty}-${String(mm).padStart(2, "0")}-${String(dd).padStart(2, "0")}`;
     if (d < today) d = String(ty + 1) + d.slice(4);
     return Number.isNaN(Date.parse(d + "T12:00:00Z")) || addDays(d, 0) !== d ? null : d; };
-  const pre = "(?:(?:para|el|este|del|de) )*";
+  const pre = "(?:(?:para|el|este|del|de|dia) )*";
   let r = t.replace(new RegExp(`\\b${pre}(?:(?:${WD.join("|")}) )?(\\d{1,2})(?: de (${MON.join("|")})|/(\\d{1,2}))(?!\\d)`, "g"), (m, dd, mon, mm) => { const d = make(+dd, mon ? MON.indexOf(mon) + 1 : +mm); return d ? add(d) : m; });
   r = r.replace(new RegExp(`\\b${pre}(${WD.join("|")})(?: (?:dia )?(\\d{1,2}))?\\b`, "g"), (m, w, dd) => {
     const near = addDays(today, (WD.indexOf(w) - dow + 7) % 7);
     if (!dd) return add(near);
     for (let k = 0; k < 6; k++) { const d = addDays(near, 7 * k); if (+d.slice(8) === +dd) return add(d); }   // «sábado 9»
     return m; });
+  r = r.replace(/\b(?:(?:para|el|este|del|de) )*dia (\d{1,2})\b(?![:.h/])/g, (m, dd) => { for (let k = 0; k < 31; k++) if (+addDays(today, k).slice(8) === +dd) return add(addDays(today, k)); return m; });   // «el día 6»: el próximo
   r = r.replace(/\b(?:para )?pasado manana\b/g, () => add(addDays(today, 2)));
   r = r.replace(/\b(?:(?:para|el|lo|de) )*(?<!la |por )manana\b/g, () => add(addDays(today, 1))).replace(/\b(?:para )?hoy\b/g, () => add(today));
   return { days, rest: r.replace(/\s+/g, " ").trim() };

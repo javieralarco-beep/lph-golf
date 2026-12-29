@@ -117,3 +117,6 @@ Deno.test("resultados stableford", () => {
   eq([r("Domingo\nDiego 32\nVega 31"), r("Ayer\nDiego 32\nVega 31"), r("Martes\nDiego 32\nVega 31"), r("Sami 32")], ["2027-01-03,Diego=32,Vega=31", "2027-01-03,Diego=32,Vega=31", "2026-12-29,Diego=32,Vega=31", ",Sami=32"], "con día: siempre el último que pasó");
   for (const t of ["Diego 8\nVega 10\nJavier 11", "Jueves 31\nDiego\nVega", "13 05 y 13 15", "Salida 13 10 20 y 30", "Diego 20€\nVega 20€", "Mañana\nDiego 32\nVega 31", "Llego a las 13 30", "¿Diego 32?", "Jueves 13 05\nDiego\nVega"]) eq(r(t), null, t);
 });
+Deno.test("el día 6", () => {
+  eq(["Apúntame el día 6", "me apunto el día 6 de enero", "me apunto el miércoles día 6", "me apunto el día 30", "me borro del día 2"].map((t) => { const d = parseRules(t, { ...one, signups: [su("yo", "2027-01-02")] }); return d.kind === "act" ? d.actions.map((a) => a.type[0] + a.date).join() : d.kind; }), ["s2027-01-06", "s2027-01-06", "s2027-01-06", "s2026-12-30", "d2027-01-02"], "día del mes");
+});
