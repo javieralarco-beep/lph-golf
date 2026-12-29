@@ -1,4 +1,4 @@
-import { asksBooking, beforeAsk, bookingHour, buildList, changed, checkActions, commentDays, courseOfTimes, matchCount, type Ctx, findPeople, isCommand, isNick, labels, pickAnswer, question, madridDay, norm, parseList, parseRules, readList, readResults, readTimes, resolveCourse, takeDays, takeTimes, unclearIntent, yesNo } from "./logic.ts";
+import { asksBooking, eveText, beforeAsk, bookingHour, buildList, changed, checkActions, commentDays, courseOfTimes, matchCount, type Ctx, findPeople, isCommand, isNick, labels, pickAnswer, question, madridDay, norm, parseList, parseRules, readList, readResults, readTimes, resolveCourse, takeDays, takeTimes, unclearIntent, yesNo } from "./logic.ts";
 const eq = (a: unknown, b: unknown, m: string) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(`${m}: ${x} ≠ ${y}`); };
 const T = "2026-12-28";                                                    // lunes
 const su = (pid: string, date: string, courseId: string | null = "ph-abajo") => ({ pid, date, courseId, booking: false });
@@ -128,4 +128,10 @@ Deno.test("hora de coger hora", () => {
   const m = (h: string) => Date.parse(`2026-12-28T${h}:00Z`);                    // en Madrid, una hora más
   eq([["13 05", "06:30"], ["Mañana a las 8", "19:00"], ["8:30", "20:00"], ["13 05", "13:00"], ["Jueves 13 05", "19:00"], ["mañana salimos a las 13:05", "19:00"], ["me apunto mañana, llego a las 12", "19:00"]].map(([t, h]) => bookingHour(t, m(h), [])), [false, true, true, false, false, false, false], "según cuándo se escribe");
   eq(bookingHour("13 05", m("07:00"), [{ text: "a que hora mañana", at: "2026-12-28T06:30:00Z" }]), false, "por la mañana es la salida");
+});
+Deno.test("aviso de la víspera", () => {
+  const h = "Escribid «cojo hora mañana».";
+  eq([[8, ["Javier"]], [8, []], [4, []], [12, ["Javier", "Vega"]], [8, ["Javier", "Vega"]], [2, []], [0, []]].map(([n, b]) => eveText(n as number, 0, b as string[], "hora")),
+    [`Mañana hay 2 partidos y solo coge hora Javier. ¿Quién coge la otra? ${h}`, `Mañana hay 2 partidos y nadie coge hora. ¿Quién coge las 2? ${h}`, `Mañana hay 1 partido y nadie coge hora. ¿Quién coge la hora? ${h}`, `Mañana hay 3 partidos y solo cogen hora Javier y Vega. ¿Quién coge la otra? ${h}`, null, null, null], "hora");
+  eq([eveText(5, 0, ["Javier"], "partidos"), eveText(2, 0, [], "todo"), eveText(8, 0, ["Javier"], "todo")], ["Mañana hay 1 partido y uno suelto.", "Mañana hay 2 apuntados y no sale partido.", `Mañana hay 2 partidos. Solo coge hora Javier. ¿Quién coge la otra? ${h}`], "otros modos");
 });

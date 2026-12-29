@@ -350,3 +350,12 @@ export function bookingHour(raw: string, at: number, before: { text: string; at:
 }
 /** Lo que va delante de «a qué hora…»: «me apunto mañana. ¿A qué hora?». */
 export const beforeAsk = (raw: string) => raw.replace(/[\s,.;¿(]*(?:\b(?:y|pero)\s+)?(?:\b(?:a|para)\s+)?(?<![\p{L}])(?:qu[eé]|q|k)\s+horas?(?!\p{L}).*$/isu, "").trim();
+
+/** Aviso de la víspera: partidos que salen con n apuntados y quién coge hora. mode: hora (solo si falta gente para coger hora), partidos (cuántos y sueltos) o todo. null: nada que avisar. */
+export function eveText(n: number, games: number, bookers: string[], mode: string): string | null {
+  const m = games || matchCount(n), miss = m - bookers.length, loose = games ? 0 : m ? (n === 5 ? 1 : 0) : n, hay = m === 1 ? "hay 1 partido" : `hay ${m} partidos`; if (!n) return null;
+  const ask = m && miss > 0 ? `${bookers.length ? `solo ${bookers.length > 1 ? "cogen" : "coge"} hora ${join(bookers, "y")}` : "nadie coge hora"}. ¿Quién coge ${bookers.length ? (miss > 1 ? `las otras ${miss}` : "la otra") : m > 1 ? `las ${m}` : "la hora"}? Escribid «cojo hora mañana».` : null;
+  if (mode === "hora") return ask && `Mañana ${hay} y ${ask}`;
+  const base = !m ? `Mañana ${n > 1 ? `hay ${n} apuntados` : "hay 1 apuntado"} y no sale partido` : `Mañana ${hay}${loose ? " y uno suelto" : ""}`;
+  return mode === "todo" && ask ? `${base}. ${ask.charAt(0).toUpperCase() + ask.slice(1)}` : base + ".";
+}

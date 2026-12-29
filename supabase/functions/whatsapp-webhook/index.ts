@@ -6,7 +6,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import Anthropic from "npm:@anthropic-ai/sdk@1.25.0";
 import { jsonSchemaOutputFormat } from "npm:@anthropic-ai/sdk@1.25.0/helpers/json-schema";
-import { type Action, addDays, beforeAsk, bookingHour, asksBooking, buildList, changed, checkActions, commentDays, courseOfTimes, dayName, type Decision, findPeople, isCommand, isNick, isOther, join, labels, madridDay, matchCount, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, readResults, resolveCourse, type Signup, takeDays, type Tee, unclearIntent, yesNo } from "./logic.ts";
+import { type Action, addDays, beforeAsk, bookingHour, asksBooking, buildList, changed, checkActions, commentDays, courseOfTimes, dayName, type Decision, eveText, findPeople, isCommand, isNick, isOther, join, labels, madridDay, matchCount, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, readResults, resolveCourse, type Signup, takeDays, type Tee, unclearIntent, yesNo } from "./logic.ts";
 import { closedDays, hcpTable, lphHcps, xr } from "./hcp.ts";
 import { hcpPdf, matchesPdf } from "./pdf.ts";
 
@@ -362,6 +362,16 @@ async function answer(m: Msg, me: string | null, w: World): Promise<Any> {
   return res.length ? { source: "respuesta", res } : null;
 }
 
+/** La víspera a las 19:00 (cron a esa hora; hasta las 21 por si falló): aviso para el día siguiente, una vez. Valderrama y Sotogrande van por otro lado. */
+async function sendEve(w: World, cfg: Record<string, string>) {
+  const h = +hhmm.format(new Date()).slice(0, 2); if (h < 19 || h > 21 || cfg.eve_sent === w.today) return;
+  const date = addDays(w.today, 1), day = listed(w).filter((s) => s.date === date && canBook(w, s)).sort((a, b) => (a.at || 0) - (b.at || 0));
+  const games = Object.values(w.games).filter((g: Any) => g.date === date && !isLive(g) && !isOther(g.courseId)).length;
+  const name = (s: Any) => (w.guests[s.pid]?.short || w.guests[s.pid]?.name || w.nicks[s.pid] || w.players[s.pid]?.short || w.players[s.pid]?.name || "").trim();
+  const text = eveText(day.length, games, day.filter((s) => s.booking).map(name), cfg.eve);
+  if (text) await green(cfg, "sendMessage", { chatId: cfg.group_id, message: text });
+  await setCfg("eve_sent", w.today);
+}
 /** Con todos los partidos de un día cerrados, si el día computa para handicap, manda el PDF de handicaps a su grupo. Otra vez solo si después cambia algún resultado. */
 async function sendHcps(w: World, cfg: Record<string, string>) {
   const sent: Record<string, string> = parse(cfg.hcp_sent, {}), week = addDays(w.today, -7), games = await docs("games"), ready = closedDays(w.players, games, w.courses, cfg.hcp_since > week ? cfg.hcp_since : week, w.today);
@@ -418,6 +428,7 @@ async function tick(force = false, wait = force): Promise<Any> {
       await setCfg("last_sent", JSON.stringify(sig)); }                             // si el envío falla se reintenta en la siguiente pasada
     if (w.teeAsk && !w.teeAsk.at) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: `¿De qué día ${w.teeAsk.times.length > 1 ? "son las salidas" : "es la salida"} de las ${join(w.teeAsk.times, "y")}?` }); w.teeAsk.at = new Date().toISOString(); await saveDraws(); }
     if (cfg.draw === "on") await runDraws(w, cfg, saveDraws);                       // necesita la migración whatsapp_sorteo
+    if (cfg.eve) await sendEve(w, cfg);
     if (cfg.hcp_group) await sendHcps(w, cfg);
     return { sent: go, text };
   } finally {
