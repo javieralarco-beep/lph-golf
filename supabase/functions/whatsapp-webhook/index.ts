@@ -6,7 +6,7 @@
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
 import Anthropic from "npm:@anthropic-ai/sdk@1.25.0";
 import { jsonSchemaOutputFormat } from "npm:@anthropic-ai/sdk@1.25.0/helpers/json-schema";
-import { type Action, addDays, buildList, changed, checkActions, commentDays, courseOfTimes, dayName, type Decision, findPeople, isCommand, isNick, isOther, join, labels, madridDay, matchCount, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, readResults, resolveCourse, type Signup, takeDays, type Tee, unclearIntent, yesNo } from "./logic.ts";
+import { type Action, addDays, beforeAsk, bookingHour, asksBooking, buildList, changed, checkActions, commentDays, courseOfTimes, dayName, type Decision, findPeople, isCommand, isNick, isOther, join, labels, madridDay, matchCount, niceName, norm, parseList, parseRules, type Person, phoneOf, pickAnswer, question, readResults, resolveCourse, type Signup, takeDays, type Tee, unclearIntent, yesNo } from "./logic.ts";
 import { closedDays, hcpTable, lphHcps, xr } from "./hcp.ts";
 import { hcpPdf, matchesPdf } from "./pdf.ts";
 
@@ -261,7 +261,10 @@ async function apply(m: Msg, w: World): Promise<Any> {
   const ans = await answer(m, me, w); if (ans) return ans;
   const dr = drawReply(m, w, before); if (dr) return dr;
   const rs = await results(m, me, w, all); if (rs) return rs;
-  let source = "reglas", d: Decision = parseRules(m.text, { me, today: said, signups, recentDays });
+  const hour = !parseList(m.text, said) && bookingHour(m.text, at, before), text = hour && asksBooking(m.text) ? beforeAsk(m.text) : m.text;   // hora de conectarse a coger hora: no es de la app
+  if (hour && !text) return null;
+  let source = "reglas", d: Decision = parseRules(text, { me, today: said, signups, recentDays });
+  if (hour) { if (d.kind !== "act" || !d.actions.length) return null; d = { ...d, tees: [], notes: [] }; }
   if (d.kind === "claude") {
     const c = await askClaude({ hoy: said, escribe: { nombre: me ? w.players[me].name : m.name }, jugadores: people(w.players).map((p) => [p.name, p.short]), campos: Object.keys(w.courses).filter((x) => !isOther(x)).map((x) => ({ courseId: x, nombre: w.courses[x].name })),
       apuntados: signups.map((s) => ({ quien: w.players[s.pid]?.name ?? w.guests[s.pid]?.name, date: s.date })),

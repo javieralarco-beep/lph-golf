@@ -331,3 +331,18 @@ export function changed(prev: Record<string, string>, now: Record<string, string
   return [...new Set([...Object.keys(prev), ...Object.keys(now)])].some((d) => d >= today && prev[d] !== now[d]);
 }
 export const phoneOf = (id: string) => /^(\d+)@c\.us$/.exec(id || "")?.[1] ?? null;
+
+const HOUR = /(?:^|\b(?:a|para) )(?:que|q|k) horas?\b/;
+/** «¿A qué hora mañana?»: a qué hora se conectan para coger hora, no la del partido. «¿A qué hora jugamos?» sí pregunta por la del partido. */
+export const asksBooking = (raw: string) => { const t = norm(raw); return HOUR.test(t) && !/\b(?:jug\w*|jueg\w*|sal\w*|tenemos|teneis|tenia\w*|hay|empez\w*|empiez\w*|partidos?|tee|comemos|comida|cen\w*)\b/.test(t); };
+/** ¿La hora de este mensaje es la de conectarse a coger hora? Sí si lo pregunta él mismo o si contesta a quien lo preguntó. Varias horas («13 05 y 13 15») son siempre salidas. */
+export function bookingHour(raw: string, at: number, before: { text: string; at: string }[]): boolean {
+  if (asksBooking(raw)) return true;
+  if (readTimes(raw).times.length !== 1) return false;
+  let i = before.length - 1; while (i >= 0 && !asksBooking(before[i].text)) i--;
+  if (i < 0) return false;
+  const ago = at - Date.parse(before[i].at), answered = readTimes(before[i].text).times.length > 0 || before.slice(i + 1).some((x) => readTimes(x.text).times.length > 0);
+  return ago < 2 * 36e5 || (ago < 6 * 36e5 && !answered);                          // más tarde, y ya contestado, es la salida que han conseguido
+}
+/** Lo que va delante de «a qué hora…»: «me apunto mañana. ¿A qué hora?». */
+export const beforeAsk = (raw: string) => raw.replace(/[\s,.;¿(]*(?:\b(?:y|pero)\s+)?(?:\b(?:a|para)\s+)?(?<![\p{L}])(?:qu[eé]|q|k)\s+horas?(?!\p{L}).*$/isu, "").trim();

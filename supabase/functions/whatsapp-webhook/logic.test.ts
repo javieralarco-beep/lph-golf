@@ -1,4 +1,4 @@
-import { buildList, changed, checkActions, commentDays, courseOfTimes, matchCount, type Ctx, findPeople, isCommand, isNick, labels, pickAnswer, question, madridDay, norm, parseList, parseRules, readList, readResults, readTimes, resolveCourse, takeDays, takeTimes, unclearIntent, yesNo } from "./logic.ts";
+import { asksBooking, beforeAsk, bookingHour, buildList, changed, checkActions, commentDays, courseOfTimes, matchCount, type Ctx, findPeople, isCommand, isNick, labels, pickAnswer, question, madridDay, norm, parseList, parseRules, readList, readResults, readTimes, resolveCourse, takeDays, takeTimes, unclearIntent, yesNo } from "./logic.ts";
 const eq = (a: unknown, b: unknown, m: string) => { const x = JSON.stringify(a), y = JSON.stringify(b); if (x !== y) throw new Error(`${m}: ${x} ≠ ${y}`); };
 const T = "2026-12-28";                                                    // lunes
 const su = (pid: string, date: string, courseId: string | null = "ph-abajo") => ({ pid, date, courseId, booking: false });
@@ -119,4 +119,10 @@ Deno.test("resultados stableford", () => {
 });
 Deno.test("el día 6", () => {
   eq(["Apúntame el día 6", "me apunto el día 6 de enero", "me apunto el miércoles día 6", "me apunto el día 30", "me borro del día 2"].map((t) => { const d = parseRules(t, { ...one, signups: [su("yo", "2027-01-02")] }); return d.kind === "act" ? d.actions.map((a) => a.type[0] + a.date).join() : d.kind; }), ["s2027-01-06", "s2027-01-06", "s2027-01-06", "s2026-12-30", "d2027-01-02"], "día del mes");
+});
+Deno.test("hora de coger hora", () => {
+  eq(["A que hora mañana", "¿A qué hora mañana?", "A q hora mañana 8:00", "¿Qué hora mañana?", "¿A qué hora jugamos mañana?", "a que hora salimos", "Mañana 13 05", "Cojo hora mañana"].map(asksBooking), [true, true, true, true, false, false, false, false], "pregunta");
+  eq(["A que hora mañana 8:00", "me apunto mañana. ¿A qué hora?", "me apunto mañana, a que hora"].map(beforeAsk), ["", "me apunto mañana", "me apunto mañana"], "delante");
+  const q = { text: "A que hora mañana", at: "2026-12-28T18:00:00Z" }, a = { text: "8:00", at: "2026-12-28T18:05:00Z" }, at = (h: number) => Date.parse("2026-12-28T18:00:00Z") + h * 36e5;
+  eq([bookingHour("8:00", at(0.1), [q]), bookingHour("Mañana a las 8:30", at(1), [q, a]), bookingHour("a las 9", at(4), [q]), bookingHour("13 05 y 13 15", at(0.5), [q]), bookingHour("13 05", at(4), [q, a]), bookingHour("13 05", at(14), [q]), bookingHour("8:00", at(0), [])], [true, true, true, false, false, false, false], "respuestas");
 });
