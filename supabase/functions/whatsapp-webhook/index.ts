@@ -432,6 +432,8 @@ async function admin(b: Any, cfg: Record<string, string>) {
     case "setup": return await green(cfg, "setSettings", { webhookUrl: `${url}/functions/v1/whatsapp-webhook`, webhookUrlToken: cfg.webhook_token, incomingWebhook: "yes",
       outgoingWebhook: "no", outgoingMessageWebhook: "no", outgoingAPIMessageWebhook: "no", stateWebhook: "no", pollMessageWebhook: "no", incomingCallWebhook: "no", editedMessageWebhook: "no", deletedMessageWebhook: "no", markIncomingMessagesReaded: "no" });
     case "groups": return (await green(cfg, "getContacts")).filter((c: Any) => String(c.id).endsWith("@g.us"));
+    case "say": { if (typeof b.text !== "string" || !b.text.trim()) return { error: "sin texto" };                      // mensaje escrito por el administrador, al grupo de apuntarse
+      const r = await green(cfg, "sendMessage", { chatId: cfg.group_id, message: b.text, ...(b.quote ? { quotedMessageId: String(b.quote) } : {}) }); return { id: r.idMessage ?? null }; }
     case "hcp_pdf": { const [p, g, c, a] = await Promise.all([docs("players"), docs("games"), docs("courses"), docs("config")]), pdf = hcpPdf(p, hcpTable(p, g, c, "9999"), a.app?.rfegAt ?? null, madridDay(Date.now()));   // prueba: no manda nada
       return { size: pdf.length, pdf: btoa(Array.from(pdf, (x) => String.fromCharCode(x)).join("")) }; }
     case "participants": { const g = await green(cfg, "getGroupData", { groupId: cfg.group_id }); const names = Object.fromEntries((await green(cfg, "getContacts")).map((c: Any) => [c.id, c.contactName || c.name]));
