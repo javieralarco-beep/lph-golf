@@ -1,6 +1,6 @@
 // Webhook de Green API: la gente se apunta y se borra escribiendo en el grupo de WhatsApp.
 // Secretos: GREENAPI_TOKEN y ANTHROPIC_API_KEY (opcional: sin él solo se entienden las frases de las reglas fijas).
-// Los mensajes se guardan al llegar y se procesan cuando llevan unos minutos sin escribir (pg_cron y private.wa_watch), con «envíalo a la app» en el chat o con el botón de Apuntarse.
+// Los mensajes se guardan al llegar y se procesan en el momento. private.wa_watch (pg_cron, cada 2 minutos) recoge lo cambiado en la app y lo que se haya quedado pendiente.
 // Después se manda al grupo el listado de apuntados, solo si ha cambiado desde el último enviado.
 // wa_config.mode: off | observe (solo anota lo que haría, sin escribir ni enviar) | on.
 import { createClient } from "npm:@supabase/supabase-js@2.49.4";
@@ -376,8 +376,8 @@ async function tick(force = false, wait = force): Promise<Any> {
   const stale = new Date(Date.now() - 180_000).toISOString(), mine = new Date().toISOString();
   for (let i = 0; ; i++) {                                                          // una pasada a la vez
     if (ok(await db.from("wa_config").update({ value: mine }).eq("key", "tick_lock").lt("value", stale).select("key")).length) break;
-    if (!wait || i >= 10) return { busy: true };
-    await new Promise((r) => setTimeout(r, 2000));
+    if (!wait || i >= 40) return { busy: true };
+    await new Promise((r) => setTimeout(r, 500));
   }
   try {
     const cfg = await config(), today = madridDay(Date.now()), write = cfg.mode === "on";
@@ -410,8 +410,7 @@ async function tick(force = false, wait = force): Promise<Any> {
     for (const q of questions) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: q.text });
       for (const x of q.qs) { x.sent = true; x.at = new Date().toISOString(); } await setCfg("asked", JSON.stringify(w.asked)); }
     for (const n of w.notes) await green(cfg, "sendMessage", { chatId: n.chat || cfg.group_id, message: n.text, quotedMessageId: n.quote }).catch((e) => console.error(String(e.message)));
-    const go = force || (diff && !!text && !wait);                                    // al contestar algo al momento, el listado espera a que dejen de escribir
-    if (diff && !!text && !go) await setCfg("watch", "{}");
+    const go = force || (diff && !!text);
     if (go) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: text || "No hay nadie apuntado.", linkPreview: false });
       await setCfg("last_sent", JSON.stringify(sig)); }                             // si el envío falla se reintenta en la siguiente pasada
     if (w.teeAsk && !w.teeAsk.at) { await green(cfg, "sendMessage", { chatId: cfg.group_id, message: `¿De qué día ${w.teeAsk.times.length > 1 ? "son las salidas" : "es la salida"} de las ${join(w.teeAsk.times, "y")}?` }); w.teeAsk.at = new Date().toISOString(); await saveDraws(); }
@@ -435,7 +434,7 @@ async function admin(b: Any, cfg: Record<string, string>) {
     case "participants": { const g = await green(cfg, "getGroupData", { groupId: cfg.group_id }); const names = Object.fromEntries((await green(cfg, "getContacts")).map((c: Any) => [c.id, c.contactName || c.name]));
       return { subject: g.subject, participants: g.participants.map((p: Any) => ({ phone: phoneOf(p.phoneNumber || p.id), name: names[p.phoneNumber || p.id] ?? null })) }; }
     case "hcp": { const [p, g, c] = await Promise.all([docs("players"), docs("games"), docs("courses")]); return lphHcps(p, g, c, "9999"); }
-    case "tick": return await tick(!!b.force);
+    case "tick": return await tick(!!b.force, true);
     default: return { error: "acción desconocida" };
   }
 }
@@ -464,11 +463,8 @@ Deno.serve(async (req) => {
   if (side && !readResults(String(text), madridDay(at))) return json({ ok: true });                // de ese grupo solo se guardan los resultados
   const ins = await db.from("wa_recent").insert({ id_message: String(w.idMessage), at: new Date(at).toISOString(), phone: phoneOf(w.senderData.sender), name: String(w.senderData.senderContactName || w.senderData.senderName || "").slice(0, 60), text: String(text).slice(0, 4000), ...(side ? { chat: from } : {}), ...(cfg.draw === "on" ? { quoted: md.quotedMessage?.stanzaId ?? md.extendedTextMessageData?.stanzaId ?? null } : {}) });
   if (ins.error) return ins.error.code === "23505" ? json({ ok: true, dup: true }) : json({ error: "db" }, 500);   // Green API puede repetir un aviso
+  const force = !side && String(text).split("\n").some(isCommand);
   // deno-lint-ignore no-explicit-any
-  if (!side && String(text).split("\n").some(isCommand)) (globalThis as any).EdgeRuntime.waitUntil(tick(true).catch((e) => console.error(String((e as Error).message))));
-  // deno-lint-ignore no-explicit-any
-  else if (!side && yesNo(String(text)) && parse(cfg.draws, []).some((d: Draw) => d.state === "open")) (globalThis as any).EdgeRuntime.waitUntil(tick(false, true).catch((e) => console.error(String((e as Error).message))));   // el sorteo no espera
-  // deno-lint-ignore no-explicit-any
-  else if (readResults(String(text), madridDay(at))) (globalThis as any).EdgeRuntime.waitUntil(tick(false, true).catch((e) => console.error(String((e as Error).message))));   // los resultados, tampoco
+  (globalThis as any).EdgeRuntime.waitUntil(tick(force, true).catch((e) => console.error(String((e as Error).message))));
   return json({ ok: true });
 });
