@@ -332,13 +332,17 @@ export function changed(prev: Record<string, string>, now: Record<string, string
 }
 export const phoneOf = (id: string) => /^(\d+)@c\.us$/.exec(id || "")?.[1] ?? null;
 
+const madridHour = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Madrid", hour: "2-digit", hourCycle: "h23" });
 const HOUR = /(?:^|\b(?:a|para) )(?:que|q|k) horas?\b/;
 /** «¿A qué hora mañana?»: a qué hora se conectan para coger hora, no la del partido. «¿A qué hora jugamos?» sí pregunta por la del partido. */
 export const asksBooking = (raw: string) => { const t = norm(raw); return HOUR.test(t) && !/\b(?:jug\w*|jueg\w*|sal\w*|tenemos|teneis|tenia\w*|hay|empez\w*|empiez\w*|partidos?|tee|comemos|comida|cen\w*)\b/.test(t); };
-/** ¿La hora de este mensaje es la de conectarse a coger hora? Sí si lo pregunta él mismo o si contesta a quien lo preguntó. Varias horas («13 05 y 13 15») son siempre salidas. */
+/** ¿La hora de este mensaje es la de conectarse a coger hora? Sí si lo pregunta él mismo, si es una hora suelta escrita por la tarde o noche o si contesta a quien lo preguntó. Varias horas («13 05 y 13 15») son siempre salidas. */
 export function bookingHour(raw: string, at: number, before: { text: string; at: string }[]): boolean {
   if (asksBooking(raw)) return true;
-  if (readTimes(raw).times.length !== 1) return false;
+  const t = readTimes(raw); if (t.times.length !== 1) return false;
+  const h = +madridHour.format(new Date(at)); if (h >= 5 && h < 12) return false;     // las salidas se ponen a primera hora de la mañana
+  const today = madridDay(at), d = takeDays(norm(t.rest), today), near = d.days.every((x) => x <= addDays(today, 1));
+  if ((h >= 15 || h < 5) && near && !d.rest.replace(FILL, " ").replace(/\b(?:mejor|mas|quedamos|o|sobre|h|horas?)\b/g, " ").trim()) return true;      // y las de coger hora, la tarde o noche anterior
   let i = before.length - 1; while (i >= 0 && !asksBooking(before[i].text)) i--;
   if (i < 0) return false;
   const ago = at - Date.parse(before[i].at), answered = readTimes(before[i].text).times.length > 0 || before.slice(i + 1).some((x) => readTimes(x.text).times.length > 0);

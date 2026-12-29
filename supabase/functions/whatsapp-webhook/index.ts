@@ -264,7 +264,7 @@ async function apply(m: Msg, w: World): Promise<Any> {
   const hour = !parseList(m.text, said) && bookingHour(m.text, at, before), text = hour && asksBooking(m.text) ? beforeAsk(m.text) : m.text;   // hora de conectarse a coger hora: no es de la app
   if (hour && !text) return null;
   let source = "reglas", d: Decision = parseRules(text, { me, today: said, signups, recentDays });
-  if (hour) { if (d.kind !== "act" || !d.actions.length) return null; d = { ...d, tees: [], notes: [] }; }
+  if (hour) { if (d.kind !== "act" || !d.actions.length) return null; d = { ...d, tees: [] }; }
   if (d.kind === "claude") {
     const c = await askClaude({ hoy: said, escribe: { nombre: me ? w.players[me].name : m.name }, jugadores: people(w.players).map((p) => [p.name, p.short]), campos: Object.keys(w.courses).filter((x) => !isOther(x)).map((x) => ({ courseId: x, nombre: w.courses[x].name })),
       apuntados: signups.map((s) => ({ quien: w.players[s.pid]?.name ?? w.guests[s.pid]?.name, date: s.date })),

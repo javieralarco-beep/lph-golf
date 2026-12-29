@@ -124,5 +124,8 @@ Deno.test("hora de coger hora", () => {
   eq(["A que hora mañana", "¿A qué hora mañana?", "A q hora mañana 8:00", "¿Qué hora mañana?", "¿A qué hora jugamos mañana?", "a que hora salimos", "Mañana 13 05", "Cojo hora mañana"].map(asksBooking), [true, true, true, true, false, false, false, false], "pregunta");
   eq(["A que hora mañana 8:00", "me apunto mañana. ¿A qué hora?", "me apunto mañana, a que hora"].map(beforeAsk), ["", "me apunto mañana", "me apunto mañana"], "delante");
   const q = { text: "A que hora mañana", at: "2026-12-28T18:00:00Z" }, a = { text: "8:00", at: "2026-12-28T18:05:00Z" }, at = (h: number) => Date.parse("2026-12-28T18:00:00Z") + h * 36e5;
-  eq([bookingHour("8:00", at(0.1), [q]), bookingHour("Mañana a las 8:30", at(1), [q, a]), bookingHour("a las 9", at(4), [q]), bookingHour("13 05 y 13 15", at(0.5), [q]), bookingHour("13 05", at(4), [q, a]), bookingHour("13 05", at(14), [q]), bookingHour("8:00", at(0), [])], [true, true, true, false, false, false, false], "respuestas");
+  eq([bookingHour("8:00", at(0.1), [q]), bookingHour("Mañana a las 8:30", at(1), [q, a]), bookingHour("a las 9", at(4), [q]), bookingHour("13 05 y 13 15", at(0.5), [q]), bookingHour("13 05", at(12.5), [q])], [true, true, true, false, false], "respuestas");
+  const m = (h: string) => Date.parse(`2026-12-28T${h}:00Z`);                    // en Madrid, una hora más
+  eq([["13 05", "06:30"], ["Mañana a las 8", "19:00"], ["8:30", "20:00"], ["13 05", "13:00"], ["Jueves 13 05", "19:00"], ["mañana salimos a las 13:05", "19:00"], ["me apunto mañana, llego a las 12", "19:00"]].map(([t, h]) => bookingHour(t, m(h), [])), [false, true, true, false, false, false, false], "según cuándo se escribe");
+  eq(bookingHour("13 05", m("07:00"), [{ text: "a que hora mañana", at: "2026-12-28T06:30:00Z" }]), false, "por la mañana es la salida");
 });
